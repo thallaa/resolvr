@@ -43,16 +43,18 @@ Pi-hole detection (--pihole):
 }
 
 var (
-	randomCount       int
-	randomType        string
-	randomTLD         string
-	randomLabelLen    int
-	randomReal        bool
-	randomDomainList  string
-	randomRetries     int
-	randomAnswers     bool
-	randomPihole      bool
-	randomRefResolver string
+	randomCount              int
+	randomType               string
+	randomTLD                string
+	randomLabelLen           int
+	randomReal               bool
+	randomDomainList         string
+	randomRetries            int
+	randomAnswers            bool
+	randomPihole             bool
+	randomRefResolver        string
+	randomCrosscheck         bool
+	randomCrosscheckResolver string
 )
 
 func init() {
@@ -66,6 +68,8 @@ func init() {
 	randomCmd.Flags().BoolVar(&randomAnswers, "answers", false, "Show resolved IPs/values in the results table")
 	randomCmd.Flags().BoolVar(&randomPihole, "pihole", false, "Enable Pi-hole blocking detection (implies --real)")
 	randomCmd.Flags().StringVar(&randomRefResolver, "reference-resolver", "8.8.8.8:53", "Clean reference resolver for Pi-hole comparison")
+	randomCmd.Flags().BoolVar(&randomCrosscheck, "crosscheck", false, "Re-query timed-out/failed domains against a reference resolver to isolate local vs. upstream failures")
+	randomCmd.Flags().StringVar(&randomCrosscheckResolver, "crosscheck-resolver", "8.8.8.8:53", "Reference resolver for --crosscheck (default: 8.8.8.8:53)")
 }
 
 func runRandom(cmd *cobra.Command, args []string) error {
@@ -131,6 +135,40 @@ func runRandomBasic(domains []string, qtype uint16, resolver string, client *dns
 	}
 	if bar != nil {
 		fmt.Fprint(os.Stderr, "\n")
+	}
+
+	// --crosscheck: re-query every failed/timed-out domain against the reference resolver
+	// to determine whether the failure is local or upstream.
+	if randomCrosscheck {
+		ref := randomCrosscheckResolver
+		if _, _, e := net.SplitHostPort(ref); e != nil {
+			ref = ref + ":53"
+		}
+		var failedCount int
+		for _, rr := range results {
+			if rr.Result.TimedOut || rr.Result.Error != nil {
+				failedCount++
+			}
+		}
+		if failedCount > 0 {
+			ccBar := newProgressBar(failedCount, fmt.Sprintf("Crosschecking via %s", ref))
+			for i, rr := range results {
+				if rr.Result.TimedOut || rr.Result.Error != nil {
+					r := client.QueryAt(context.Background(), rr.Result.Domain, qtype, ref)
+					results[i].Crosscheck = &report.CrosscheckResult{
+						Resolver: ref,
+						Result:   r,
+						Answers:  extractAnswers(r, qtype),
+					}
+					if ccBar != nil {
+						ccBar.Add(1)
+					}
+				}
+			}
+			if ccBar != nil {
+				fmt.Fprint(os.Stderr, "\n")
+			}
+		}
 	}
 
 	if Cfg.JSON {

@@ -66,8 +66,16 @@ type PiholeResult struct {
 
 // RandomResult wraps a single DNS query result with retry metadata and resolved answers.
 type RandomResult struct {
+	Result     dnspkg.QueryResult `json:"result"`
+	Attempts   int                `json:"attempts"`             // 1 = succeeded first try, >1 = retried
+	Answers    []string           `json:"answers"`              // resolved IPs or record values
+	RealMode   bool               `json:"real_mode"`
+	Crosscheck *CrosscheckResult  `json:"crosscheck,omitempty"` // populated when --crosscheck is set
+}
+
+// CrosscheckResult holds the outcome of re-querying a failed domain against a reference resolver.
+type CrosscheckResult struct {
+	Resolver string             `json:"resolver"`
 	Result   dnspkg.QueryResult `json:"result"`
-	Attempts int                `json:"attempts"`        // 1 = succeeded first try, >1 = retried
-	Answers  []string           `json:"answers"`         // resolved IPs or record values
-	RealMode bool               `json:"real_mode"`
+	Answers  []string           `json:"answers"`
 }

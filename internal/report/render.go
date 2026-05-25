@@ -204,6 +204,84 @@ func RenderRandomResults(w io.Writer, results []RandomResult, showAnswers bool) 
 			FormatDuration(latencies[len(latencies)-1]),
 		)
 	}
+
+	// Crosscheck section — only shown when --crosscheck was used and there are failures
+	var crosschecks []RandomResult
+	for _, rr := range results {
+		if rr.Crosscheck != nil {
+			crosschecks = append(crosschecks, rr)
+		}
+	}
+	if len(crosschecks) > 0 {
+		crossResolver := crosschecks[0].Crosscheck.Resolver
+		sectionHeader(w, fmt.Sprintf("Crosscheck via %s", crossResolver))
+
+		ct := newTable(w)
+		ct.SetHeader([]string{"Domain", "Primary", "Crosscheck", "Latency", "Answers"})
+
+		var resolvedOnCrosscheck int
+		for _, rr := range crosschecks {
+			cx := rr.Crosscheck
+			primaryStatus := bad("TIMEOUT")
+			if rr.Result.Error != nil && !rr.Result.TimedOut {
+				primaryStatus = bad("ERROR")
+			}
+
+			var ccStatus string
+			switch {
+			case cx.Result.TimedOut:
+				ccStatus = bad("TIMEOUT")
+			case cx.Result.Error != nil:
+				ccStatus = bad("ERROR")
+			case cx.Result.RCode == 0:
+				resolvedOnCrosscheck++
+				ccStatus = ok("✓ RESOLVED")
+			default:
+				ccStatus = warn(cx.Result.RCodeString())
+			}
+
+			ans := strings.Join(cx.Answers, ", ")
+			if ans == "" {
+				ans = faint("—")
+			}
+			ct.Append([]string{
+				rr.Result.Domain,
+				primaryStatus,
+				ccStatus,
+				FormatDuration(cx.Result.Latency),
+				ans,
+			})
+		}
+		ct.Render()
+
+		switch {
+		case resolvedOnCrosscheck == len(crosschecks):
+			fmt.Fprintf(w, "\n  %s All %d %s resolved on %s — %s\n",
+				bad("→"),
+				resolvedOnCrosscheck,
+				pluralize(resolvedOnCrosscheck, "timeout"),
+				crossResolver,
+				bad("the problem is your local resolver"),
+			)
+		case resolvedOnCrosscheck > 0:
+			fmt.Fprintf(w, "\n  → %d/%d timed-out %s resolved on %s (partial local resolver failure)\n",
+				resolvedOnCrosscheck, len(crosschecks),
+				pluralize(len(crosschecks), "domain"),
+				crossResolver,
+			)
+		default:
+			fmt.Fprintf(w, "\n  → None of the timed-out domains resolved on %s either — domains may be globally unreachable\n",
+				crossResolver,
+			)
+		}
+	}
+}
+
+func pluralize(n int, word string) string {
+	if n == 1 {
+		return word
+	}
+	return word + "s"
 }
 
 // RenderStressSummary prints the final statistics for a stress run.
