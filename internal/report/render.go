@@ -136,7 +136,11 @@ func RenderRandomResults(w io.Writer, results []RandomResult, showAnswers bool) 
 			status = bad("TIMEOUT")
 		case r.Error != nil:
 			failCount++
-			status = bad("ERROR")
+			kind := r.ErrorKind
+			if kind == "" {
+				kind = "ERROR"
+			}
+			status = bad(kind)
 		case realMode && r.RCode == 0:
 			successCount++
 			latencies = append(latencies, r.Latency)
@@ -317,7 +321,7 @@ func RenderResolverBreakdown(w io.Writer, breakdowns []ResolverBreakdown) {
 	sectionHeader(w, fmt.Sprintf("Resolver Breakdown (%d resolvers, %d domains each)", len(breakdowns), breakdowns[0].Total))
 
 	table := newTable(w)
-	table.SetHeader([]string{"Resolver", "Success", "Timeouts", "Errors", "P50", "P95", "P99", "Score"})
+	table.SetHeader([]string{"Resolver", "Success", "Timeouts", "Errors", "Bad RCode", "P50", "P95", "P99", "Score"})
 
 	// Find the best success rate to highlight regressions.
 	bestRate := 0.0
@@ -340,9 +344,9 @@ func RenderResolverBreakdown(w io.Writer, breakdowns []ResolverBreakdown) {
 		}
 
 		// Flag resolvers that are meaningfully worse than the best one.
-		degraded := bestRate-b.SuccessRate >= 0.10
+		isDegraded := bestRate-b.SuccessRate >= 0.10
 		resolverLabel := b.Resolver
-		if degraded {
+		if isDegraded {
 			resolverLabel = bad(b.Resolver + " ←")
 		}
 
@@ -351,6 +355,7 @@ func RenderResolverBreakdown(w io.Writer, breakdowns []ResolverBreakdown) {
 			fmt.Sprintf("%d/%d", b.Successes, b.Total),
 			colorCount(b.Timeouts),
 			colorCount(b.Errors),
+			colorCount(b.BadRCode),
 			FormatDuration(b.P50),
 			colorLatency(b.P95),
 			colorLatency(b.P99),

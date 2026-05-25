@@ -22,6 +22,9 @@ type QueryResult struct {
 	Truncated bool
 	TimedOut  bool
 	Error     error
+	// ErrorKind is a short human-readable label for the error category, e.g.
+	// "CONNREFUSED", "CONNRESET", "TIMEOUT". Empty when Error is nil.
+	ErrorKind string
 	Timestamp time.Time
 }
 
@@ -162,6 +165,9 @@ func (c *Client) queryOne(ctx context.Context, domain string, qtype uint16, reso
 		result.Error = err
 		if isTimeout(err) {
 			result.TimedOut = true
+			result.ErrorKind = "TIMEOUT"
+		} else {
+			result.ErrorKind = classifyError(err)
 		}
 		return result
 	}
@@ -173,6 +179,12 @@ func (c *Client) queryOne(ctx context.Context, domain string, qtype uint16, reso
 		result.Latency = rtt
 		if err != nil {
 			result.Error = err
+			if isTimeout(err) {
+				result.TimedOut = true
+				result.ErrorKind = "TIMEOUT"
+			} else {
+				result.ErrorKind = classifyError(err)
+			}
 			return result
 		}
 		result.Truncated = true
@@ -208,7 +220,12 @@ func (c *Client) QueryDNSSEC(ctx context.Context, domain string, qtype uint16, r
 
 	if err != nil {
 		result.Error = err
-		result.TimedOut = isTimeout(err)
+		if isTimeout(err) {
+			result.TimedOut = true
+			result.ErrorKind = "TIMEOUT"
+		} else {
+			result.ErrorKind = classifyError(err)
+		}
 		return result
 	}
 
@@ -218,6 +235,12 @@ func (c *Client) QueryDNSSEC(ctx context.Context, domain string, qtype uint16, r
 		result.Latency = rtt
 		if err != nil {
 			result.Error = err
+			if isTimeout(err) {
+				result.TimedOut = true
+				result.ErrorKind = "TIMEOUT"
+			} else {
+				result.ErrorKind = classifyError(err)
+			}
 			return result
 		}
 	}
@@ -402,4 +425,35 @@ func isTimeout(err error) bool {
 	}
 	netErr, ok := err.(net.Error)
 	return ok && netErr.Timeout()
+}
+
+// classifyError returns a short, display-ready label for a non-timeout DNS
+// error. It inspects the error string because the underlying types (syscall
+// errors wrapped inside net.OpError) are platform-specific and opaque to
+// type assertions at this layer.
+func classifyError(err error) string {
+	if err == nil {
+		return ""
+	}
+	msg := strings.ToLower(err.Error())
+	switch {
+	case strings.Contains(msg, "connection refused"):
+		return "CONNREFUSED"
+	case strings.Contains(msg, "connection reset"):
+		return "CONNRESET"
+	case strings.Contains(msg, "no route to host"):
+		return "NO ROUTE"
+	case strings.Contains(msg, "network is unreachable"):
+		return "UNREACHABLE"
+	case strings.Contains(msg, "no such host"):
+		return "NO HOST"
+	case strings.Contains(msg, "i/o timeout"):
+		return "TIMEOUT"
+	default:
+		s := err.Error()
+		if len(s) > 40 {
+			s = s[:37] + "..."
+		}
+		return s
+	}
 }

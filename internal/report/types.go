@@ -85,9 +85,10 @@ type CrosscheckResult struct {
 type ResolverBreakdown struct {
 	Resolver    string        `json:"resolver"`
 	Total       int           `json:"total"`
-	Successes   int           `json:"successes"`
+	Successes   int           `json:"successes"`   // NOERROR only
 	Timeouts    int           `json:"timeouts"`
-	Errors      int           `json:"errors"`
+	Errors      int           `json:"errors"`      // network-level errors (CONNREFUSED etc.)
+	BadRCode    int           `json:"bad_rcode"`   // SERVFAIL, REFUSED, NXDOMAIN-in-real-mode, etc.
 	SuccessRate float64       `json:"success_rate"`
 	P50         time.Duration `json:"p50_ms"`
 	P95         time.Duration `json:"p95_ms"`

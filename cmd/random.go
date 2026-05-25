@@ -173,18 +173,24 @@ func queryDomains(domains []string, qtype uint16, resolver string, concurrency i
 }
 
 // resolverBreakdown computes a ResolverBreakdown summary from a slice of RandomResults.
+// Only NOERROR responses count as successes; SERVFAIL/REFUSED/etc. go to BadRCode.
 func resolverBreakdown(resolver string, results []report.RandomResult) report.ResolverBreakdown {
 	b := report.ResolverBreakdown{Resolver: resolver, Total: len(results)}
 	var latencies []time.Duration
 	for _, rr := range results {
+		r := rr.Result
 		switch {
-		case rr.Result.TimedOut:
+		case r.TimedOut:
 			b.Timeouts++
-		case rr.Result.Error != nil:
+		case r.Error != nil:
 			b.Errors++
+		case r.RCode != 0:
+			// DNS-level error: SERVFAIL (2), REFUSED (5), NXDOMAIN (3) in real mode, etc.
+			b.BadRCode++
 		default:
+			// NOERROR
 			b.Successes++
-			latencies = append(latencies, rr.Result.Latency)
+			latencies = append(latencies, r.Latency)
 		}
 	}
 	if b.Total > 0 {
