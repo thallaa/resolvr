@@ -38,7 +38,12 @@ Pi-hole detection (--pihole):
   Queries each domain against both your local/system resolver (which goes through
   Pi-hole) AND a clean reference resolver (default: 8.8.8.8). Detects three
   Pi-hole blocking modes: null (0.0.0.0/::), NXDOMAIN, and redirect (LAN IP).
-  --pihole implies --real.`,
+  --pihole implies --real.
+
+Parallel queries (--parallel N, default 1):
+  Fire N queries concurrently instead of sequentially. Useful for reproducing
+  intermittent failures that only appear under load (e.g. home router congestion).
+  Combines with --retry: each slot may make up to retry+1 attempts independently.`,
 	RunE: runRandom,
 }
 
@@ -55,6 +60,7 @@ var (
 	randomRefResolver        string
 	randomCrosscheck         bool
 	randomCrosscheckResolver string
+	randomParallel           int
 )
 
 func init() {
@@ -70,6 +76,7 @@ func init() {
 	randomCmd.Flags().StringVar(&randomRefResolver, "reference-resolver", "8.8.8.8:53", "Clean reference resolver for Pi-hole comparison")
 	randomCmd.Flags().BoolVar(&randomCrosscheck, "crosscheck", false, "Re-query timed-out/failed domains against a reference resolver to isolate local vs. upstream failures")
 	randomCmd.Flags().StringVar(&randomCrosscheckResolver, "crosscheck-resolver", "8.8.8.8:53", "Reference resolver for --crosscheck (default: 8.8.8.8:53)")
+	randomCmd.Flags().IntVar(&randomParallel, "parallel", 1, "Number of concurrent queries (default 1 = sequential). Higher values stress the resolver more aggressively.")
 }
 
 func runRandom(cmd *cobra.Command, args []string) error {
@@ -118,21 +125,60 @@ func runRandom(cmd *cobra.Command, args []string) error {
 // runRandomBasic sends queries with retries and collects enriched results.
 func runRandomBasic(domains []string, qtype uint16, resolver string, client *dnspkg.Client) error {
 	n := len(domains)
-	bar := newProgressBar(n, "Querying domains")
+
+	concurrency := randomParallel
+	if concurrency < 1 {
+		concurrency = 1
+	}
+
+	desc := "Querying domains"
+	if concurrency > 1 {
+		desc = fmt.Sprintf("Querying domains (parallel=%d)", concurrency)
+	}
+	bar := newProgressBar(n, desc)
 
 	results := make([]report.RandomResult, n)
-	for i, domain := range domains {
-		r, attempts := queryWithRetry(client, domain, qtype, resolver, randomRetries)
-		results[i] = report.RandomResult{
-			Result:   r,
-			Attempts: attempts,
-			Answers:  extractAnswers(r, qtype),
-			RealMode: randomReal,
+
+	if concurrency == 1 {
+		// Sequential path — preserves original ordering in the output.
+		for i, domain := range domains {
+			r, attempts := queryWithRetry(client, domain, qtype, resolver, randomRetries)
+			results[i] = report.RandomResult{
+				Result:   r,
+				Attempts: attempts,
+				Answers:  extractAnswers(r, qtype),
+				RealMode: randomReal,
+			}
+			if bar != nil {
+				bar.Add(1)
+			}
 		}
-		if bar != nil {
-			bar.Add(1)
+	} else {
+		// Parallel path — semaphore limits concurrency; each goroutine writes
+		// to its own index so no mutex is needed on the results slice.
+		sem := make(chan struct{}, concurrency)
+		var wg sync.WaitGroup
+		for i, domain := range domains {
+			wg.Add(1)
+			sem <- struct{}{}
+			go func(idx int, d string) {
+				defer wg.Done()
+				defer func() { <-sem }()
+				r, attempts := queryWithRetry(client, d, qtype, resolver, randomRetries)
+				results[idx] = report.RandomResult{
+					Result:   r,
+					Attempts: attempts,
+					Answers:  extractAnswers(r, qtype),
+					RealMode: randomReal,
+				}
+				if bar != nil {
+					bar.Add(1)
+				}
+			}(i, domain)
 		}
+		wg.Wait()
 	}
+
 	if bar != nil {
 		fmt.Fprint(os.Stderr, "\n")
 	}

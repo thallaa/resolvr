@@ -205,6 +205,30 @@ func RenderRandomResults(w io.Writer, results []RandomResult, showAnswers bool) 
 		)
 	}
 
+	// Timeout hint — shown when there are failures but --crosscheck was not used.
+	hasCrosscheck := false
+	for _, rr := range results {
+		if rr.Crosscheck != nil {
+			hasCrosscheck = true
+			break
+		}
+	}
+	if timeoutCount > 0 && !hasCrosscheck {
+		var exampleDomain string
+		for _, rr := range results {
+			if rr.Result.TimedOut || rr.Result.Error != nil {
+				exampleDomain = rr.Result.Domain
+				break
+			}
+		}
+		fmt.Fprintf(w, "\n  %s %d %s detected. Add %s to isolate whether your resolver is at fault",
+			warn("⚠"), timeoutCount, pluralize(timeoutCount, "timeout"), bold.Sprint("--crosscheck"))
+		if exampleDomain != "" {
+			fmt.Fprintf(w, ",\n  or run: dnstroubleshooter compare %s", exampleDomain)
+		}
+		fmt.Fprintln(w)
+	}
+
 	// Crosscheck section — only shown when --crosscheck was used and there are failures
 	var crosschecks []RandomResult
 	for _, rr := range results {
@@ -282,6 +306,43 @@ func pluralize(n int, word string) string {
 		return word
 	}
 	return word + "s"
+}
+
+// RenderHealthReport prints the resolver health check comparison.
+func RenderHealthReport(w io.Writer, r *HealthReport) {
+	sectionHeader(w, "Resolver Health Check")
+
+	fmt.Fprintf(w, "  Local:     %s\n", bold.Sprint(r.Local.Resolver))
+	fmt.Fprintf(w, "  Reference: %s\n", bold.Sprint(r.Reference.Resolver))
+	fmt.Fprintf(w, "  Domains:   %d real-world domains tested\n\n", r.Domains)
+
+	table := newTable(w)
+	table.SetHeader([]string{"Resolver", "Success", "Timeouts", "Errors", "P50", "P95", "P99", "Score"})
+
+	for _, stat := range []HealthResolverStat{r.Local, r.Reference} {
+		score := fmt.Sprintf("%.0f%%", stat.SuccessRate*100)
+		switch {
+		case stat.SuccessRate >= 0.95:
+			score = ok(score)
+		case stat.SuccessRate >= 0.80:
+			score = warn(score)
+		default:
+			score = bad(score)
+		}
+		table.Append([]string{
+			stat.Resolver,
+			fmt.Sprintf("%d/%d", stat.Successes, r.Domains),
+			colorCount(stat.Timeouts),
+			colorCount(stat.Errors),
+			FormatDuration(stat.P50),
+			colorLatency(stat.P95),
+			colorLatency(stat.P99),
+			score,
+		})
+	}
+	table.Render()
+
+	fmt.Fprintf(w, "\n  Verdict: %s\n\n", r.Verdict)
 }
 
 // RenderStressSummary prints the final statistics for a stress run.

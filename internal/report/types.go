@@ -79,3 +79,24 @@ type CrosscheckResult struct {
 	Result   dnspkg.QueryResult `json:"result"`
 	Answers  []string           `json:"answers"`
 }
+
+// HealthReport is the top-level result for the health command.
+type HealthReport struct {
+	Timestamp time.Time          `json:"timestamp"`
+	Domains   int                `json:"domains_tested"`
+	Local     HealthResolverStat `json:"local"`
+	Reference HealthResolverStat `json:"reference"`
+	Verdict   string             `json:"verdict"`
+}
+
+// HealthResolverStat summarises query outcomes for one resolver.
+type HealthResolverStat struct {
+	Resolver    string        `json:"resolver"`
+	Successes   int           `json:"successes"`
+	Timeouts    int           `json:"timeouts"`
+	Errors      int           `json:"errors"`
+	SuccessRate float64       `json:"success_rate"`
+	P50         time.Duration `json:"p50_ms"`
+	P95         time.Duration `json:"p95_ms"`
+	P99         time.Duration `json:"p99_ms"`
+}

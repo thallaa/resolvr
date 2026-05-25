@@ -1,0 +1,183 @@
+package cmd
+
+import (
+	"context"
+	"fmt"
+	"net"
+	"os"
+	"sort"
+	"sync"
+	"time"
+
+	domainspkg "dnstroubleshooter/internal/domains"
+	dnspkg "dnstroubleshooter/internal/dns"
+	"dnstroubleshooter/internal/report"
+
+	"github.com/miekg/dns"
+	"github.com/spf13/cobra"
+)
+
+var healthCmd = &cobra.Command{
+	Use:   "health",
+	Short: "Quick resolver health check: compares your local resolver against a reference",
+	Long: `Queries a sample of real popular domains against two resolvers in parallel:
+  1. Your local/system resolver (or the one set with --resolver).
+  2. A clean reference resolver (default: 8.8.8.8:53).
+
+For each resolver the command reports success rate, timeout count, and latency
+percentiles (p50/p95/p99), then gives a plain-language verdict.
+
+This is the fastest way to answer "is my DNS broken, or is it the internet?":
+  • All timeouts on local, zero on reference → local resolver is degraded.
+  • Timeouts on both                        → upstream or connectivity problem.
+  • Clean results on both                   → resolver looks healthy.`,
+	RunE: runHealth,
+}
+
+var (
+	healthCount     int
+	healthReference string
+)
+
+func init() {
+	healthCmd.Flags().IntVar(&healthCount, "count", 15, "Number of domains to test (drawn from the embedded real-domain list)")
+	healthCmd.Flags().StringVar(&healthReference, "reference", "8.8.8.8:53", "Clean reference resolver to compare against")
+}
+
+// healthPair holds the local and reference query results for a single domain.
+type healthPair struct {
+	local dnspkg.QueryResult
+	ref   dnspkg.QueryResult
+}
+
+func runHealth(cmd *cobra.Command, args []string) error {
+	client := dnspkg.NewClient(Cfg.Resolvers, Cfg.Timeout, Cfg.Verbose)
+	localResolver, err := client.PrimaryResolver()
+	if err != nil {
+		return err
+	}
+
+	refResolver := healthReference
+	if _, _, e := net.SplitHostPort(refResolver); e != nil {
+		refResolver = refResolver + ":53"
+	}
+
+	domains := domainspkg.Random(healthCount)
+	n := len(domains)
+
+	if !Cfg.JSON {
+		fmt.Fprintf(os.Stderr, "\nTesting %d domains: %s  vs  %s\n\n",
+			n, localResolver, refResolver)
+	}
+
+	// Each domain fires both queries simultaneously so the test completes in
+	// roughly one timeout window rather than 2×n×timeout in the worst case.
+	pairs := make([]healthPair, n)
+	bar := newProgressBar(n, "Probing resolvers")
+
+	var wg sync.WaitGroup
+	for i, domain := range domains {
+		wg.Add(1)
+		go func(idx int, d string) {
+			defer wg.Done()
+			ctx := context.Background()
+
+			localCh := make(chan dnspkg.QueryResult, 1)
+			refCh := make(chan dnspkg.QueryResult, 1)
+			go func() { localCh <- client.QueryAt(ctx, d, dns.TypeA, localResolver) }()
+			go func() { refCh <- client.QueryAt(ctx, d, dns.TypeA, refResolver) }()
+
+			pairs[idx] = healthPair{local: <-localCh, ref: <-refCh}
+			if bar != nil {
+				bar.Add(1)
+			}
+		}(i, domain)
+	}
+	wg.Wait()
+	if bar != nil {
+		fmt.Fprint(os.Stderr, "\n")
+	}
+
+	localStat := computeHealthStat(localResolver, pairs, func(p healthPair) dnspkg.QueryResult { return p.local })
+	refStat := computeHealthStat(refResolver, pairs, func(p healthPair) dnspkg.QueryResult { return p.ref })
+
+	verdict := healthVerdict(localStat, refStat)
+
+	r := &report.HealthReport{
+		Timestamp: time.Now(),
+		Domains:   n,
+		Local:     localStat,
+		Reference: refStat,
+		Verdict:   verdict,
+	}
+
+	if Cfg.JSON {
+		return report.PrintJSON(os.Stdout, r)
+	}
+	report.RenderHealthReport(os.Stdout, r)
+	return nil
+}
+
+// computeHealthStat aggregates query outcomes for one resolver.
+func computeHealthStat(resolver string, pairs []healthPair, pick func(healthPair) dnspkg.QueryResult) report.HealthResolverStat {
+	stat := report.HealthResolverStat{Resolver: resolver}
+	var latencies []time.Duration
+
+	for _, p := range pairs {
+		r := pick(p)
+		switch {
+		case r.TimedOut:
+			stat.Timeouts++
+		case r.Error != nil:
+			stat.Errors++
+		default:
+			stat.Successes++
+			latencies = append(latencies, r.Latency)
+		}
+	}
+
+	if len(pairs) > 0 {
+		stat.SuccessRate = float64(stat.Successes) / float64(len(pairs))
+	}
+
+	if len(latencies) > 0 {
+		sort.Slice(latencies, func(i, j int) bool { return latencies[i] < latencies[j] })
+		stat.P50 = latencies[int(float64(len(latencies))*0.50)]
+		stat.P95 = latencies[int(float64(len(latencies)-1)*0.95)]
+		stat.P99 = latencies[int(float64(len(latencies)-1)*0.99)]
+	}
+
+	return stat
+}
+
+// healthVerdict produces a plain-language verdict comparing the two resolver stats.
+func healthVerdict(local, ref report.HealthResolverStat) string {
+	localPct := local.SuccessRate * 100
+	refPct := ref.SuccessRate * 100
+
+	switch {
+	case local.SuccessRate >= 0.95:
+		return fmt.Sprintf("✓ Local resolver appears healthy (%.0f%% success rate)", localPct)
+	case ref.SuccessRate < 0.80:
+		// Both are bad
+		return fmt.Sprintf(
+			"✗ Both resolvers are struggling (local %.0f%%, reference %.0f%%). "+
+				"Check your internet connection or try a different network.",
+			localPct, refPct,
+		)
+	case ref.SuccessRate >= local.SuccessRate+0.10:
+		// Reference is meaningfully better — fault is at the local resolver
+		return fmt.Sprintf(
+			"⚠ Local resolver is DEGRADED — %.0f%% success vs %.0f%% on %s. "+
+				"Your router or ISP upstream DNS is likely at fault. "+
+				"Try: dnstroubleshooter random --real --retry 2 --crosscheck",
+			localPct, refPct, ref.Resolver,
+		)
+	default:
+		return fmt.Sprintf(
+			"⚠ Elevated failure rate on local resolver (%.0f%%). "+
+				"Run: dnstroubleshooter random --real --retry 2 --crosscheck for details.",
+			localPct,
+		)
+	}
+}

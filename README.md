@@ -3,7 +3,8 @@
 A DNS troubleshooting CLI for diagnosing resolver reliability, email infrastructure, and domain health. Written in Go.
 
 ```
-dnstroubleshooter random --real --count 20 --timeout 2s --retry 2 --answers --crosscheck
+dnstroubleshooter health
+dnstroubleshooter random --real --count 20 --timeout 2s --retry 2 --answers --crosscheck --parallel 5
 dnstroubleshooter stress --random --duration 5m
 dnstroubleshooter analyze example.com
 dnstroubleshooter compare example.com
@@ -16,6 +17,7 @@ dnstroubleshooter compare example.com
 - [Installation](#installation)
 - [Global flags](#global-flags)
 - [Commands](#commands)
+  - [health](#health)
   - [random](#random)
   - [stress](#stress)
   - [analyze](#analyze)
@@ -74,6 +76,50 @@ dnstroubleshooter --timeout 1s random --real --count 50
 
 ## Commands
 
+### health
+
+The fastest first step when something feels wrong. Queries a sample of real popular domains against your local resolver and a clean reference resolver simultaneously, then gives a plain-language verdict.
+
+```
+dnstroubleshooter health
+```
+
+#### Flags
+
+| Flag | Default | Description |
+|------|---------|-------------|
+| `--count <n>` | `15` | Number of domains to test, drawn from the embedded real-domain list. |
+| `--reference <addr>` | `8.8.8.8:53` | Clean reference resolver to compare against. |
+
+#### Output
+
+A two-row table showing, for each resolver: success count, timeouts, errors, p50/p95/p99 latency, and a colour-coded score (green ≥95%, yellow ≥80%, red <80%). Followed by a verdict:
+
+| Verdict | Meaning |
+|---------|---------|
+| `✓ Local resolver appears healthy` | ≥95% success on both — nothing obvious to investigate. |
+| `⚠ Local resolver is DEGRADED` | Local failure rate is meaningfully worse than reference — fault is at your router or ISP upstream. |
+| `✗ Both resolvers are struggling` | Both are failing — likely an internet connectivity problem, not DNS-specific. |
+| `⚠ Elevated failure rate` | Local is below 95% but not dramatically worse than reference — run `random --crosscheck` for detail. |
+
+#### Examples
+
+```bash
+# Quick health check using defaults (system resolver vs 8.8.8.8)
+dnstroubleshooter health
+
+# Test against Cloudflare instead of Google as the reference
+dnstroubleshooter health --reference 1.1.1.1
+
+# Use more domains for a more statistically reliable result
+dnstroubleshooter health --count 30
+
+# JSON for scripting
+dnstroubleshooter health --json | jq '{local: .local.success_rate, ref: .reference.success_rate}'
+```
+
+---
+
 ### random
 
 Fire DNS queries to a batch of domains and collect latency, rcode, and retry statistics. Useful for exposing intermittent resolver failures, measuring cache hit rates, and detecting Pi-hole blocking.
@@ -106,6 +152,7 @@ Two mutually exclusive modes control which domains are queried.
 | `--reference-resolver <addr>` | `8.8.8.8:53` | Clean reference resolver for Pi-hole comparisons. |
 | `--crosscheck` | false | After the primary run, re-query every timed-out or failed domain against a reference resolver to determine whether the failure is at your local resolver or globally. See [Crosscheck](#crosscheck) below. |
 | `--crosscheck-resolver <addr>` | `8.8.8.8:53` | Reference resolver used for crosscheck queries. |
+| `--parallel <n>` | `1` | Number of queries to fire concurrently. The default (1) is sequential and preserves the exact order of results in the output. Higher values stress the resolver simultaneously — useful for reproducing intermittent failures that only appear under load. Combines with `--retry`: each concurrent slot may make up to `retry+1` attempts independently. |
 
 #### Output columns
 
@@ -156,6 +203,9 @@ dnstroubleshooter random --real --count 50 --timeout 2s --retry 2 --answers
 
 # Same run but also crosscheck every timeout against 8.8.8.8
 dnstroubleshooter random --real --count 50 --timeout 2s --retry 2 --answers --crosscheck
+
+# Stress the router with 10 simultaneous queries to reproduce load-dependent failures
+dnstroubleshooter random --real --count 50 --timeout 2s --retry 2 --parallel 10 --answers
 
 # Check for Pi-hole blocking using 1.1.1.1 as reference
 dnstroubleshooter random --pihole --reference-resolver 1.1.1.1 --count 30
@@ -350,6 +400,7 @@ All commands support `--json`, which writes a single JSON object or array to std
 
 | Command | JSON root type |
 |---------|---------------|
+| `health` | `HealthReport` |
 | `random` | `[]RandomResult` |
 | `random --pihole` | `[]PiholeResult` |
 | `stress` | `Summary` |
@@ -381,13 +432,16 @@ dnstroubleshooter compare example.com --json | jq 'select(.mismatch) | .notes'
 ### Diagnose intermittent DNS failures on a home or office network
 
 ```bash
-# Fire 30 real-domain queries with a tight timeout and retries
-dnstroubleshooter random --real --count 30 --timeout 2s --retry 2 --answers
+# 1. Quick health check — instantly tells you if it's your resolver or the internet
+dnstroubleshooter health
 
-# If timeouts appear, add --crosscheck to confirm the fault is at your local resolver
-dnstroubleshooter random --real --count 30 --timeout 2s --retry 2 --answers --crosscheck
+# 2. Reproduce the problem under load — 20 queries, 5 at a time, tight timeout
+dnstroubleshooter random --real --count 20 --timeout 2s --retry 2 --parallel 5 --answers
 
-# Sustained soak test to measure baseline success rate
+# 3. Crosscheck failures to confirm the fault is at your local resolver
+dnstroubleshooter random --real --count 20 --timeout 2s --retry 2 --parallel 5 --answers --crosscheck
+
+# 4. Sustained soak test to measure the baseline failure rate over time
 dnstroubleshooter stress --random --duration 10m
 ```
 

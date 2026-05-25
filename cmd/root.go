@@ -52,6 +52,7 @@ func init() {
 	rootCmd.AddCommand(stressCmd)
 	rootCmd.AddCommand(analyzeCmd)
 	rootCmd.AddCommand(compareCmd)
+	rootCmd.AddCommand(healthCmd)
 }
 
 // normalizeResolvers ensures each resolver address has a port.
