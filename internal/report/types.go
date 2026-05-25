@@ -80,6 +80,20 @@ type CrosscheckResult struct {
 	Answers  []string           `json:"answers"`
 }
 
+// ResolverBreakdown summarises random-command outcomes for one resolver in a
+// multi-resolver run. Used when two or more --resolver flags are given.
+type ResolverBreakdown struct {
+	Resolver    string        `json:"resolver"`
+	Total       int           `json:"total"`
+	Successes   int           `json:"successes"`
+	Timeouts    int           `json:"timeouts"`
+	Errors      int           `json:"errors"`
+	SuccessRate float64       `json:"success_rate"`
+	P50         time.Duration `json:"p50_ms"`
+	P95         time.Duration `json:"p95_ms"`
+	P99         time.Duration `json:"p99_ms"`
+}
+
 // HealthReport is the top-level result for the health command.
 type HealthReport struct {
 	Timestamp time.Time          `json:"timestamp"`

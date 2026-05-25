@@ -308,6 +308,75 @@ func pluralize(n int, word string) string {
 	return word + "s"
 }
 
+// RenderResolverBreakdown prints the per-resolver summary table produced when
+// two or more --resolver flags are given to the random command.
+func RenderResolverBreakdown(w io.Writer, breakdowns []ResolverBreakdown) {
+	if len(breakdowns) == 0 {
+		return
+	}
+	sectionHeader(w, fmt.Sprintf("Resolver Breakdown (%d resolvers, %d domains each)", len(breakdowns), breakdowns[0].Total))
+
+	table := newTable(w)
+	table.SetHeader([]string{"Resolver", "Success", "Timeouts", "Errors", "P50", "P95", "P99", "Score"})
+
+	// Find the best success rate to highlight regressions.
+	bestRate := 0.0
+	for _, b := range breakdowns {
+		if b.SuccessRate > bestRate {
+			bestRate = b.SuccessRate
+		}
+	}
+
+	for _, b := range breakdowns {
+		score := fmt.Sprintf("%.0f%%", b.SuccessRate*100)
+		var scoreColored string
+		switch {
+		case b.SuccessRate >= 0.95:
+			scoreColored = ok(score)
+		case b.SuccessRate >= 0.80:
+			scoreColored = warn(score)
+		default:
+			scoreColored = bad(score)
+		}
+
+		// Flag resolvers that are meaningfully worse than the best one.
+		degraded := bestRate-b.SuccessRate >= 0.10
+		resolverLabel := b.Resolver
+		if degraded {
+			resolverLabel = bad(b.Resolver + " ←")
+		}
+
+		table.Append([]string{
+			resolverLabel,
+			fmt.Sprintf("%d/%d", b.Successes, b.Total),
+			colorCount(b.Timeouts),
+			colorCount(b.Errors),
+			FormatDuration(b.P50),
+			colorLatency(b.P95),
+			colorLatency(b.P99),
+			scoreColored,
+		})
+	}
+	table.Render()
+
+	// Identify which resolvers are degraded relative to the best.
+	var degraded []string
+	for _, b := range breakdowns {
+		if bestRate-b.SuccessRate >= 0.10 {
+			degraded = append(degraded, b.Resolver)
+		}
+	}
+	if len(degraded) > 0 {
+		fmt.Fprintf(w, "\n  %s %s %s significantly worse than the best resolver — fault is at or before that hop.\n",
+			bad("→"),
+			strings.Join(degraded, ", "),
+			pluralize(len(degraded), "is"),
+		)
+	} else {
+		fmt.Fprintf(w, "\n  → All resolvers performed similarly.\n")
+	}
+}
+
 // RenderHealthReport prints the resolver health check comparison.
 func RenderHealthReport(w io.Writer, r *HealthReport) {
 	sectionHeader(w, "Resolver Health Check")

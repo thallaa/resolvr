@@ -5,8 +5,10 @@ import (
 	"fmt"
 	"net"
 	"os"
+	"sort"
 	"strings"
 	"sync"
+	"time"
 
 	domainspkg "dnstroubleshooter/internal/domains"
 	dnspkg "dnstroubleshooter/internal/dns"
@@ -119,28 +121,19 @@ func runRandom(cmd *cobra.Command, args []string) error {
 		}
 		return runRandomPihole(domains, qtype, localResolver, ref, client)
 	}
-	return runRandomBasic(domains, qtype, localResolver, client)
+	return runRandomBasic(domains, qtype, resolvers, client)
 }
 
-// runRandomBasic sends queries with retries and collects enriched results.
-func runRandomBasic(domains []string, qtype uint16, resolver string, client *dnspkg.Client) error {
+// queryDomains fires the query loop for one resolver against a domain list.
+// concurrency controls how many queries run simultaneously (1 = sequential).
+// The progress bar, if non-nil, is incremented once per completed domain.
+func queryDomains(domains []string, qtype uint16, resolver string, concurrency int,
+	client *dnspkg.Client, bar *progressbar.ProgressBar) []report.RandomResult {
+
 	n := len(domains)
-
-	concurrency := randomParallel
-	if concurrency < 1 {
-		concurrency = 1
-	}
-
-	desc := "Querying domains"
-	if concurrency > 1 {
-		desc = fmt.Sprintf("Querying domains (parallel=%d)", concurrency)
-	}
-	bar := newProgressBar(n, desc)
-
 	results := make([]report.RandomResult, n)
 
-	if concurrency == 1 {
-		// Sequential path — preserves original ordering in the output.
+	if concurrency <= 1 {
 		for i, domain := range domains {
 			r, attempts := queryWithRetry(client, domain, qtype, resolver, randomRetries)
 			results[i] = report.RandomResult{
@@ -154,8 +147,6 @@ func runRandomBasic(domains []string, qtype uint16, resolver string, client *dns
 			}
 		}
 	} else {
-		// Parallel path — semaphore limits concurrency; each goroutine writes
-		// to its own index so no mutex is needed on the results slice.
 		sem := make(chan struct{}, concurrency)
 		var wg sync.WaitGroup
 		for i, domain := range domains {
@@ -178,37 +169,79 @@ func runRandomBasic(domains []string, qtype uint16, resolver string, client *dns
 		}
 		wg.Wait()
 	}
+	return results
+}
 
+// resolverBreakdown computes a ResolverBreakdown summary from a slice of RandomResults.
+func resolverBreakdown(resolver string, results []report.RandomResult) report.ResolverBreakdown {
+	b := report.ResolverBreakdown{Resolver: resolver, Total: len(results)}
+	var latencies []time.Duration
+	for _, rr := range results {
+		switch {
+		case rr.Result.TimedOut:
+			b.Timeouts++
+		case rr.Result.Error != nil:
+			b.Errors++
+		default:
+			b.Successes++
+			latencies = append(latencies, rr.Result.Latency)
+		}
+	}
+	if b.Total > 0 {
+		b.SuccessRate = float64(b.Successes) / float64(b.Total)
+	}
+	if len(latencies) > 0 {
+		sort.Slice(latencies, func(i, j int) bool { return latencies[i] < latencies[j] })
+		b.P50 = latencies[int(float64(len(latencies))*0.50)]
+		b.P95 = latencies[int(float64(len(latencies)-1)*0.95)]
+		b.P99 = latencies[int(float64(len(latencies)-1)*0.99)]
+	}
+	return b
+}
+
+// runRandomBasic sends queries with retries and collects enriched results.
+// When multiple resolvers are configured the same domain set is queried against
+// each one and a per-resolver breakdown is shown after the primary table.
+func runRandomBasic(domains []string, qtype uint16, resolvers []string, client *dnspkg.Client) error {
+	concurrency := randomParallel
+	if concurrency < 1 {
+		concurrency = 1
+	}
+	primaryResolver := resolvers[0]
+
+	desc := fmt.Sprintf("Querying via %s", primaryResolver)
+	if concurrency > 1 {
+		desc = fmt.Sprintf("Querying via %s (parallel=%d)", primaryResolver, concurrency)
+	}
+	bar := newProgressBar(len(domains), desc)
+	results := queryDomains(domains, qtype, primaryResolver, concurrency, client, bar)
 	if bar != nil {
 		fmt.Fprint(os.Stderr, "\n")
 	}
 
-	// --crosscheck: re-query every failed/timed-out domain against the reference resolver
-	// to determine whether the failure is local or upstream.
+	// --crosscheck: re-query every failed/timed-out domain against the reference resolver.
 	if randomCrosscheck {
 		ref := randomCrosscheckResolver
 		if _, _, e := net.SplitHostPort(ref); e != nil {
 			ref = ref + ":53"
 		}
-		var failedCount int
-		for _, rr := range results {
+		var failedIdx []int
+		for i, rr := range results {
 			if rr.Result.TimedOut || rr.Result.Error != nil {
-				failedCount++
+				failedIdx = append(failedIdx, i)
 			}
 		}
-		if failedCount > 0 {
-			ccBar := newProgressBar(failedCount, fmt.Sprintf("Crosschecking via %s", ref))
-			for i, rr := range results {
-				if rr.Result.TimedOut || rr.Result.Error != nil {
-					r := client.QueryAt(context.Background(), rr.Result.Domain, qtype, ref)
-					results[i].Crosscheck = &report.CrosscheckResult{
-						Resolver: ref,
-						Result:   r,
-						Answers:  extractAnswers(r, qtype),
-					}
-					if ccBar != nil {
-						ccBar.Add(1)
-					}
+		if len(failedIdx) > 0 {
+			ccBar := newProgressBar(len(failedIdx), fmt.Sprintf("Crosschecking via %s", ref))
+			for _, i := range failedIdx {
+				r := client.QueryAt(context.Background(), results[i].Result.Domain, qtype, ref)
+				results[i].Crosscheck = &report.CrosscheckResult{
+					Resolver: ref,
+					Result:   r,
+					Answers:  extractAnswers(r, qtype),
+				}
+				if ccBar != nil {
+					ccBar.Add(1)
 				}
 			}
 			if ccBar != nil {
@@ -221,6 +254,22 @@ func runRandomBasic(domains []string, qtype uint16, resolver string, client *dns
 		return report.PrintJSON(os.Stdout, results)
 	}
 	report.RenderRandomResults(os.Stdout, results, randomAnswers)
+
+	// Multi-resolver breakdown: query the same domains against each additional
+	// resolver and show a side-by-side summary so the failing hop is obvious.
+	if len(resolvers) > 1 {
+		breakdowns := []report.ResolverBreakdown{resolverBreakdown(primaryResolver, results)}
+		for _, res := range resolvers[1:] {
+			b2 := newProgressBar(len(domains), fmt.Sprintf("Querying via %s", res))
+			extra := queryDomains(domains, qtype, res, concurrency, client, b2)
+			if b2 != nil {
+				fmt.Fprint(os.Stderr, "\n")
+			}
+			breakdowns = append(breakdowns, resolverBreakdown(res, extra))
+		}
+		report.RenderResolverBreakdown(os.Stdout, breakdowns)
+	}
+
 	return nil
 }
 
