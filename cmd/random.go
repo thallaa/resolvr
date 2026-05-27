@@ -3,6 +3,7 @@ package cmd
 import (
 	"context"
 	"fmt"
+	"math/rand"
 	"net"
 	"os"
 	"sort"
@@ -45,7 +46,21 @@ Pi-hole detection (--pihole):
 Parallel queries (--parallel N, default 1):
   Fire N queries concurrently instead of sequentially. Useful for reproducing
   intermittent failures that only appear under load (e.g. home router congestion).
-  Combines with --retry: each slot may make up to retry+1 attempts independently.`,
+  Combines with --retry: each slot may make up to retry+1 attempts independently.
+
+Fair multi-resolver comparison (--warm-cache, --interleave):
+  By default resolvers are measured one after another, so the first resolver pays
+  the cold-cache tax (slow upstream lookups, transient SERVFAILs) while later ones
+  benefit from the cache it just warmed — especially when one resolver forwards to
+  another (e.g. bind -> Pi-hole). Two flags make the comparison apples-to-apples:
+
+    --warm-cache  Pre-query every domain against every resolver once (discarded)
+                  before measuring, so all resolvers start warm.
+    --interleave  Query all resolvers per-domain, shuffling resolver order for each
+                  domain, so cold lookups are spread evenly instead of landing on
+                  whichever resolver happens to be queried first.
+
+  The two are independent and can be combined.`,
 	RunE: runRandom,
 }
 
@@ -63,6 +78,8 @@ var (
 	randomCrosscheck         bool
 	randomCrosscheckResolver string
 	randomParallel           int
+	randomWarmCache          bool
+	randomInterleave         bool
 )
 
 func init() {
@@ -79,6 +96,8 @@ func init() {
 	randomCmd.Flags().BoolVar(&randomCrosscheck, "crosscheck", false, "Re-query timed-out/failed domains against a reference resolver to isolate local vs. upstream failures")
 	randomCmd.Flags().StringVar(&randomCrosscheckResolver, "crosscheck-resolver", "8.8.8.8:53", "Reference resolver for --crosscheck (default: 8.8.8.8:53)")
 	randomCmd.Flags().IntVar(&randomParallel, "parallel", 1, "Number of concurrent queries (default 1 = sequential). Higher values stress the resolver more aggressively.")
+	randomCmd.Flags().BoolVar(&randomWarmCache, "warm-cache", false, "Query every domain against every resolver once (results discarded) before measuring, so all resolvers start with warm caches")
+	randomCmd.Flags().BoolVar(&randomInterleave, "interleave", false, "Interleave queries per-domain across resolvers, shuffling resolver order each domain, so no single resolver always pays the cold-cache tax")
 }
 
 func runRandom(cmd *cobra.Command, args []string) error {
@@ -215,6 +234,43 @@ func runRandomBasic(domains []string, qtype uint16, resolvers []string, client *
 	}
 	primaryResolver := resolvers[0]
 
+	// --warm-cache: prime every resolver's cache before measuring so none of them
+	// pays the cold-cache tax just for being queried first.
+	if randomWarmCache {
+		warmBar := newProgressBar(len(domains)*len(resolvers), "Warming caches")
+		for _, res := range resolvers {
+			queryDomains(domains, qtype, res, concurrency, client, warmBar)
+		}
+		if warmBar != nil {
+			fmt.Fprint(os.Stderr, "\n")
+		}
+	}
+
+	// --interleave: query all resolvers per-domain (shuffled order) in a single
+	// pass, so cold lookups are spread across resolvers instead of all landing on
+	// the primary. Only meaningful with more than one resolver.
+	if randomInterleave && len(resolvers) > 1 {
+		bar := newProgressBar(len(domains), fmt.Sprintf("Querying %d resolvers interleaved", len(resolvers)))
+		byResolver := queryDomainsInterleaved(domains, qtype, resolvers, concurrency, client, bar)
+		if bar != nil {
+			fmt.Fprint(os.Stderr, "\n")
+		}
+		results := byResolver[primaryResolver]
+		crosscheckFailures(results, qtype, client)
+
+		if Cfg.JSON {
+			return report.PrintJSON(os.Stdout, results)
+		}
+		report.RenderRandomResults(os.Stdout, results, randomAnswers)
+
+		breakdowns := make([]report.ResolverBreakdown, 0, len(resolvers))
+		for _, res := range resolvers {
+			breakdowns = append(breakdowns, resolverBreakdown(res, byResolver[res]))
+		}
+		report.RenderResolverBreakdown(os.Stdout, breakdowns)
+		return nil
+	}
+
 	desc := fmt.Sprintf("Querying via %s", primaryResolver)
 	if concurrency > 1 {
 		desc = fmt.Sprintf("Querying via %s (parallel=%d)", primaryResolver, concurrency)
@@ -225,36 +281,7 @@ func runRandomBasic(domains []string, qtype uint16, resolvers []string, client *
 		fmt.Fprint(os.Stderr, "\n")
 	}
 
-	// --crosscheck: re-query every failed/timed-out domain against the reference resolver.
-	if randomCrosscheck {
-		ref := randomCrosscheckResolver
-		if _, _, e := net.SplitHostPort(ref); e != nil {
-			ref = ref + ":53"
-		}
-		var failedIdx []int
-		for i, rr := range results {
-			if rr.Result.TimedOut || rr.Result.Error != nil {
-				failedIdx = append(failedIdx, i)
-			}
-		}
-		if len(failedIdx) > 0 {
-			ccBar := newProgressBar(len(failedIdx), fmt.Sprintf("Crosschecking via %s", ref))
-			for _, i := range failedIdx {
-				r := client.QueryAt(context.Background(), results[i].Result.Domain, qtype, ref)
-				results[i].Crosscheck = &report.CrosscheckResult{
-					Resolver: ref,
-					Result:   r,
-					Answers:  extractAnswers(r, qtype),
-				}
-				if ccBar != nil {
-					ccBar.Add(1)
-				}
-			}
-			if ccBar != nil {
-				fmt.Fprint(os.Stderr, "\n")
-			}
-		}
-	}
+	crosscheckFailures(results, qtype, client)
 
 	if Cfg.JSON {
 		return report.PrintJSON(os.Stdout, results)
@@ -277,6 +304,95 @@ func runRandomBasic(domains []string, qtype uint16, resolvers []string, client *
 	}
 
 	return nil
+}
+
+// crosscheckFailures re-queries every timed-out or errored domain against the
+// reference resolver (--crosscheck) to isolate local failures from upstream ones.
+// It mutates results in place and is a no-op when --crosscheck is not set.
+func crosscheckFailures(results []report.RandomResult, qtype uint16, client *dnspkg.Client) {
+	if !randomCrosscheck {
+		return
+	}
+	ref := randomCrosscheckResolver
+	if _, _, e := net.SplitHostPort(ref); e != nil {
+		ref = ref + ":53"
+	}
+	var failedIdx []int
+	for i, rr := range results {
+		if rr.Result.TimedOut || rr.Result.Error != nil {
+			failedIdx = append(failedIdx, i)
+		}
+	}
+	if len(failedIdx) == 0 {
+		return
+	}
+	ccBar := newProgressBar(len(failedIdx), fmt.Sprintf("Crosschecking via %s", ref))
+	for _, i := range failedIdx {
+		r := client.QueryAt(context.Background(), results[i].Result.Domain, qtype, ref)
+		results[i].Crosscheck = &report.CrosscheckResult{
+			Resolver: ref,
+			Result:   r,
+			Answers:  extractAnswers(r, qtype),
+		}
+		if ccBar != nil {
+			ccBar.Add(1)
+		}
+	}
+	if ccBar != nil {
+		fmt.Fprint(os.Stderr, "\n")
+	}
+}
+
+// queryDomainsInterleaved queries every domain against every resolver in a single
+// pass, shuffling the resolver order independently for each domain so no resolver
+// consistently hits a cold cache first. Results are returned keyed by resolver.
+// concurrency parallelizes across domains; the resolvers for a given domain are
+// queried sequentially in the shuffled order.
+func queryDomainsInterleaved(domains []string, qtype uint16, resolvers []string, concurrency int,
+	client *dnspkg.Client, bar *progressbar.ProgressBar) map[string][]report.RandomResult {
+
+	out := make(map[string][]report.RandomResult, len(resolvers))
+	for _, res := range resolvers {
+		out[res] = make([]report.RandomResult, len(domains))
+	}
+
+	queryOne := func(i int, domain string) {
+		order := make([]string, len(resolvers))
+		copy(order, resolvers)
+		rand.Shuffle(len(order), func(a, b int) { order[a], order[b] = order[b], order[a] })
+		for _, res := range order {
+			r, attempts := queryWithRetry(client, domain, qtype, res, randomRetries)
+			out[res][i] = report.RandomResult{
+				Result:   r,
+				Attempts: attempts,
+				Answers:  extractAnswers(r, qtype),
+				RealMode: randomReal,
+			}
+		}
+		if bar != nil {
+			bar.Add(1)
+		}
+	}
+
+	if concurrency <= 1 {
+		for i, domain := range domains {
+			queryOne(i, domain)
+		}
+	} else {
+		sem := make(chan struct{}, concurrency)
+		var wg sync.WaitGroup
+		for i, domain := range domains {
+			wg.Add(1)
+			sem <- struct{}{}
+			go func(idx int, d string) {
+				defer wg.Done()
+				defer func() { <-sem }()
+				queryOne(idx, d)
+			}(i, domain)
+		}
+		wg.Wait()
+	}
+	return out
 }
 
 // runRandomPihole queries each domain against both local and reference resolver.
