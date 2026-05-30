@@ -1,4 +1,4 @@
-module dnstroubleshooter
+module github.com/thallaa/resolvr
 
 go 1.22
 

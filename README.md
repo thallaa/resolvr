@@ -1,13 +1,20 @@
-# dnstroubleshooter
+# resolvr
 
 A DNS troubleshooting CLI for diagnosing resolver reliability, email infrastructure, and domain health. Written in Go.
 
+Distinguishing features:
+
+- **Host-level UDP packet-loss detection.** When run on a Linux resolver host, `resolvr` reads kernel UDP counters from world-readable `/proc` (no `sudo`) and tells you whether the host is silently dropping datagrams — the kind of fault that looks like random DNS timeouts but is invisible to a pure query test.
+- **Fair multi-resolver comparison.** `--warm-cache` and `--interleave` flags eliminate the cold-cache tax that otherwise unfairly penalises whichever resolver is queried first (especially when one resolver forwards to another, e.g. bind → Pi-hole).
+- **Plain-language verdicts** that distinguish *packet loss* from *slow resolver* from *upstream problem*, so you know where to look next.
+
 ```
-dnstroubleshooter health
-dnstroubleshooter random --real --count 20 --timeout 2s --retry 2 --answers --crosscheck --parallel 5
-dnstroubleshooter stress --random --duration 5m
-dnstroubleshooter analyze example.com
-dnstroubleshooter compare example.com
+resolvr health                            # is my DNS broken?
+resolvr random --real --count 20 --timeout 2s --retry 2 --answers --crosscheck --parallel 5
+resolvr random --warm-cache --interleave  # fair multi-resolver comparison
+resolvr stress --random --duration 5m
+resolvr analyze example.com
+resolvr compare example.com
 ```
 
 ---
@@ -24,6 +31,7 @@ dnstroubleshooter compare example.com
   - [compare](#compare)
 - [Output formats](#output-formats)
 - [Common workflows](#common-workflows)
+- [License](#license)
 
 ---
 
@@ -32,17 +40,17 @@ dnstroubleshooter compare example.com
 Requires **Go 1.22** or later.
 
 ```bash
-git clone https://github.com/thallaa/dnstroubleshooter
-cd dnstroubleshooter
-make build          # produces bin/dnstroubleshooter
+git clone https://github.com/thallaa/resolvr
+cd resolvr
+make build          # produces bin/resolvr
 # or
-go build -o bin/dnstroubleshooter .
+go build -o bin/resolvr .
 ```
 
 Move the binary somewhere on your `$PATH`:
 
 ```bash
-cp bin/dnstroubleshooter /usr/local/bin/
+cp bin/resolvr /usr/local/bin/
 ```
 
 ---
@@ -58,18 +66,19 @@ These flags apply to every subcommand and must be placed **before** the subcomma
 | `--json` | false | Emit machine-readable JSON to stdout. Suppresses progress bars and ANSI colour. |
 | `--no-color` | false | Disable ANSI colour in terminal output. |
 | `--verbose` | false | Print raw DNS response messages. |
+| `--no-host-checks` | false | Skip reading local-host UDP packet-loss counters. The default (on) reads world-readable `/proc/net/snmp` and `/proc/net/udp` on Linux — no `sudo` required — and is a silent no-op on macOS and other platforms. |
 
 **Examples:**
 
 ```bash
 # Use Cloudflare instead of the system resolver
-dnstroubleshooter --resolver 1.1.1.1 analyze example.com
+resolvr --resolver 1.1.1.1 analyze example.com
 
 # Use two resolvers (stress command will round-robin between them)
-dnstroubleshooter --resolver 8.8.8.8 --resolver 1.1.1.1 stress --random --duration 2m
+resolvr --resolver 8.8.8.8 --resolver 1.1.1.1 stress --random --duration 2m
 
 # Tighten the per-query timeout
-dnstroubleshooter --timeout 1s random --real --count 50
+resolvr --timeout 1s random --real --count 50
 ```
 
 ---
@@ -81,7 +90,7 @@ dnstroubleshooter --timeout 1s random --real --count 50
 The fastest first step when something feels wrong. Queries a sample of real popular domains against your local resolver and a clean reference resolver simultaneously, then gives a plain-language verdict.
 
 ```
-dnstroubleshooter health
+resolvr health
 ```
 
 #### Flags
@@ -98,24 +107,44 @@ A two-row table showing, for each resolver: success count, timeouts, errors, p50
 | Verdict | Meaning |
 |---------|---------|
 | `✓ Local resolver appears healthy` | ≥95% success on both — nothing obvious to investigate. |
+| `✗ This HOST dropped N UDP datagrams` | **Strongest signal.** The host itself overflowed a socket receive buffer during the run — packets are being lost below the resolver. This is not a DNS-config problem; a process is flooding UDP or a buffer is too small. Only fires when run on a Linux resolver host. |
+| `⚠ Local resolver looks like it is LOSING PACKETS` | Queries timed out but the ones that succeeded came back fast (p95 < 250 ms). That shape points to *dropped datagrams*, not a slow resolver. Run this on the resolver host so the host UDP check can confirm where the loss is. |
 | `⚠ Local resolver is DEGRADED` | Local failure rate is meaningfully worse than reference — fault is at your router or ISP upstream. |
 | `✗ Both resolvers are struggling` | Both are failing — likely an internet connectivity problem, not DNS-specific. |
 | `⚠ Elevated failure rate` | Local is below 95% but not dramatically worse than reference — run `random --crosscheck` for detail. |
+
+#### Local host UDP diagnostic
+
+When run on a Linux host (typically the resolver itself), `health` snapshots kernel UDP counters before and after the test and reports the delta as a single line:
+
+```
+Local host UDP:  ✓ no receive-buffer drops during this run (308 datagrams)
+```
+
+If any datagrams were dropped to socket receive-buffer overflow during the run, it instead shows:
+
+```
+Local host UDP:  ✗ 473 datagrams dropped to receive-buffer overflow (5.0% of 9469)
+                 → socket(s) on port 8153 dropped 244
+                 This is host-level packet loss, not a DNS misconfiguration.
+```
+
+That second form is the smoking gun for the class of fault where some other process on the box is flooding UDP (multicast listeners are classic offenders) and starving the resolver's sockets. Investigate with `ss -uapm` (look at the `d` drop column) and `nstat -az; <rerun>; nstat | grep -i Udp`. No `sudo` is required; the counters come from world-readable `/proc`. On macOS and other non-Linux platforms the section is silently omitted.
 
 #### Examples
 
 ```bash
 # Quick health check using defaults (system resolver vs 8.8.8.8)
-dnstroubleshooter health
+resolvr health
 
 # Test against Cloudflare instead of Google as the reference
-dnstroubleshooter health --reference 1.1.1.1
+resolvr health --reference 1.1.1.1
 
 # Use more domains for a more statistically reliable result
-dnstroubleshooter health --count 30
+resolvr health --count 30
 
 # JSON for scripting
-dnstroubleshooter health --json | jq '{local: .local.success_rate, ref: .reference.success_rate}'
+resolvr health --json | jq '{local: .local.success_rate, ref: .reference.success_rate}'
 ```
 
 ---
@@ -125,7 +154,7 @@ dnstroubleshooter health --json | jq '{local: .local.success_rate, ref: .referen
 Fire DNS queries to a batch of domains and collect latency, rcode, and retry statistics. Useful for exposing intermittent resolver failures, measuring cache hit rates, and detecting Pi-hole blocking.
 
 ```
-dnstroubleshooter random [flags]
+resolvr random [flags]
 ```
 
 #### Domain source
@@ -153,6 +182,8 @@ Two mutually exclusive modes control which domains are queried.
 | `--crosscheck` | false | After the primary run, re-query every timed-out or failed domain against a reference resolver to determine whether the failure is at your local resolver or globally. See [Crosscheck](#crosscheck) below. |
 | `--crosscheck-resolver <addr>` | `8.8.8.8:53` | Reference resolver used for crosscheck queries. |
 | `--parallel <n>` | `1` | Number of queries to fire concurrently. The default (1) is sequential and preserves the exact order of results in the output. Higher values stress the resolver simultaneously — useful for reproducing intermittent failures that only appear under load. Combines with `--retry`: each concurrent slot may make up to `retry+1` attempts independently. |
+| `--warm-cache` | false | Pre-query every domain against every resolver once (results discarded) before the measured run, so all resolvers start with warm caches. See [Fair multi-resolver comparison](#fair-multi-resolver-comparison). |
+| `--interleave` | false | Query all resolvers per-domain in a shuffled order, instead of finishing one resolver before starting the next. Distributes cold-cache lookups evenly. See [Fair multi-resolver comparison](#fair-multi-resolver-comparison). |
 
 #### Output columns
 
@@ -180,6 +211,21 @@ When `--pihole` is set, each domain is queried against both the local resolver (
 | `BLOCKED (redirect)` | Local returned a private/LAN IP, reference returned a public IP — redirect-blocking mode. |
 | `unknown` | Query errors or ambiguous results. |
 
+#### Fair multi-resolver comparison
+
+When you give `random` more than one `--resolver`, by default it queries them in order: every domain against resolver 1, then every domain against resolver 2, and so on. That's simple but unfair: whichever resolver runs **first** pays the cold-cache tax (slow upstream lookups, transient SERVFAILs), while later resolvers benefit from the cache it just warmed. This is especially distorting when one resolver forwards to another (e.g. bind → Pi-hole), because every cold lookup the forwarder makes warms Pi-hole's cache before Pi-hole is measured directly.
+
+Two flags fix this and can be combined:
+
+- `--warm-cache` — run a discarded pre-pass that queries every domain against every resolver once. The measured run then starts with all caches warm.
+- `--interleave` — for each domain, query *all* resolvers in a shuffled order before moving on, so cold lookups are spread evenly across resolvers instead of all landing on the primary.
+
+Use `--warm-cache --interleave` together for the cleanest apples-to-apples comparison; use `--interleave` alone if you want to see real cold-cache behaviour but distributed fairly.
+
+#### Local host UDP diagnostic
+
+The multi-resolver breakdown is followed by the same `Local host UDP:` line described under [`health`](#health). It surfaces socket receive-buffer overflow on the host running `resolvr`, which is the easy-to-miss cause of "random" DNS timeouts when something else on the box (chatty multicast listeners, etc.) is flooding UDP. No `sudo` required; Linux only.
+
 #### Crosscheck
 
 When `--crosscheck` is set, any domain that timed out or errored in the primary run is re-queried against the crosscheck resolver (default `8.8.8.8:53`). A second progress bar tracks this phase, and a **CROSSCHECK** section is appended to the output.
@@ -196,28 +242,28 @@ The verdict line at the end tells you where the problem lies:
 
 ```bash
 # 20 random hex queries (default) — NXDOMAIN is the expected success
-dnstroubleshooter random
+resolvr random
 
 # 50 real popular domains, 2-second timeout, 2 retries, show IPs
-dnstroubleshooter random --real --count 50 --timeout 2s --retry 2 --answers
+resolvr random --real --count 50 --timeout 2s --retry 2 --answers
 
 # Same run but also crosscheck every timeout against 8.8.8.8
-dnstroubleshooter random --real --count 50 --timeout 2s --retry 2 --answers --crosscheck
+resolvr random --real --count 50 --timeout 2s --retry 2 --answers --crosscheck
 
 # Stress the router with 10 simultaneous queries to reproduce load-dependent failures
-dnstroubleshooter random --real --count 50 --timeout 2s --retry 2 --parallel 10 --answers
+resolvr random --real --count 50 --timeout 2s --retry 2 --parallel 10 --answers
 
 # Check for Pi-hole blocking using 1.1.1.1 as reference
-dnstroubleshooter random --pihole --reference-resolver 1.1.1.1 --count 30
+resolvr random --pihole --reference-resolver 1.1.1.1 --count 30
 
 # Query your own domain list
-dnstroubleshooter random --domain-list ./my-domains.txt --answers --retry 3
+resolvr random --domain-list ./my-domains.txt --answers --retry 3
 
 # Test AAAA records only
-dnstroubleshooter random --real --type AAAA --count 20 --answers
+resolvr random --real --type AAAA --count 20 --answers
 
 # JSON output for scripting
-dnstroubleshooter random --real --count 100 --json > results.json
+resolvr random --real --count 100 --json > results.json
 ```
 
 ---
@@ -227,8 +273,8 @@ dnstroubleshooter random --real --count 100 --json > results.json
 Run a sustained DNS query loop for a fixed duration and collect reliability statistics: success rate, latency percentiles (p50/p95/p99), timeout count, and per-resolver breakdowns. Designed to expose flaky behaviour that only appears under sustained load.
 
 ```
-dnstroubleshooter stress --random --duration 5m
-dnstroubleshooter stress --domain example.com --duration 10m --interval 500ms
+resolvr stress --random --duration 5m
+resolvr stress --domain example.com --duration 10m --interval 500ms
 ```
 
 Exactly one of `--random` or `--domain` is required.
@@ -264,16 +310,16 @@ The final summary includes:
 
 ```bash
 # 5-minute soak test with random domains (no caching)
-dnstroubleshooter stress --random --duration 5m
+resolvr stress --random --duration 5m
 
 # 10-minute test of a specific domain, querying every 500ms
-dnstroubleshooter stress --domain example.com --duration 10m --interval 500ms
+resolvr stress --domain example.com --duration 10m --interval 500ms
 
 # Compare two resolvers over 2 minutes
-dnstroubleshooter --resolver 192.168.0.1 --resolver 8.8.8.8 stress --random --duration 2m
+resolvr --resolver 192.168.0.1 --resolver 8.8.8.8 stress --random --duration 2m
 
 # JSON output for later analysis
-dnstroubleshooter stress --random --duration 5m --json > stress.json
+resolvr stress --random --duration 5m --json > stress.json
 ```
 
 ---
@@ -283,7 +329,7 @@ dnstroubleshooter stress --random --duration 5m --json > stress.json
 Perform a comprehensive inspection of a single domain. All checks run concurrently where possible; a live progress bar tracks each step.
 
 ```
-dnstroubleshooter analyze <domain>
+resolvr analyze <domain>
 ```
 
 #### Checks performed
@@ -312,19 +358,19 @@ dnstroubleshooter analyze <domain>
 
 ```bash
 # Full analysis of a domain
-dnstroubleshooter analyze example.com
+resolvr analyze example.com
 
 # Skip slow network checks for a quick look
-dnstroubleshooter analyze example.com --skip-smtp --skip-tls
+resolvr analyze example.com --skip-smtp --skip-tls
 
 # Probe specific DKIM selectors
-dnstroubleshooter analyze example.com --dkim-selectors google,selector1,protonmail
+resolvr analyze example.com --dkim-selectors google,selector1,protonmail
 
 # Use a specific resolver (e.g. to check propagation from a particular nameserver)
-dnstroubleshooter --resolver 1.1.1.1 analyze example.com
+resolvr --resolver 1.1.1.1 analyze example.com
 
 # Machine-readable output
-dnstroubleshooter analyze example.com --json | jq '.spf.all_qualifier'
+resolvr analyze example.com --json | jq '.spf.all_qualifier'
 ```
 
 ---
@@ -334,7 +380,7 @@ dnstroubleshooter analyze example.com --json | jq '.spf.all_qualifier'
 Send the same DNS query to multiple resolvers concurrently and compare their answers. Detects mismatches that could indicate split-brain DNS, stale caches, or incomplete propagation.
 
 ```
-dnstroubleshooter compare <domain>
+resolvr compare <domain>
 ```
 
 Each resolver is queried `--count` times; latencies are averaged over those samples.
@@ -368,22 +414,22 @@ If resolvers return **different answers**, a mismatch warning is printed and eac
 
 ```bash
 # Compare across Google, Cloudflare, and the system resolver
-dnstroubleshooter compare example.com
+resolvr compare example.com
 
 # Check if a newly published record has propagated to specific resolvers
-dnstroubleshooter compare example.com --resolvers 8.8.8.8,1.1.1.1,9.9.9.9
+resolvr compare example.com --resolvers 8.8.8.8,1.1.1.1,9.9.9.9
 
 # Compare MX records
-dnstroubleshooter compare example.com --type MX
+resolvr compare example.com --type MX
 
 # Increase sample count for more stable latency averages
-dnstroubleshooter compare example.com --count 20
+resolvr compare example.com --count 20
 
 # Query a specific resolver plus public ones
-dnstroubleshooter compare example.com --resolvers 192.168.0.1,8.8.8.8,1.1.1.1
+resolvr compare example.com --resolvers 192.168.0.1,8.8.8.8,1.1.1.1
 
 # JSON output
-dnstroubleshooter compare example.com --json | jq '.mismatch'
+resolvr compare example.com --json | jq '.mismatch'
 ```
 
 ---
@@ -411,18 +457,18 @@ All commands support `--json`, which writes a single JSON object or array to std
 
 ```bash
 # Extract timeout rate from a stress run
-dnstroubleshooter stress --random --duration 2m --json \
+resolvr stress --random --duration 2m --json \
   | jq '{timeouts: .timeouts, total: .total, rate: (.timeouts/.total)}'
 
 # List all timed-out domains from a random run
-dnstroubleshooter random --real --count 100 --timeout 2s --json \
+resolvr random --real --count 100 --timeout 2s --json \
   | jq '[.[] | select(.result.timed_out) | .result.domain]'
 
 # Check DMARC policy
-dnstroubleshooter analyze example.com --json | jq '.dmarc.policy'
+resolvr analyze example.com --json | jq '.dmarc.policy'
 
 # Find resolvers that returned different answers
-dnstroubleshooter compare example.com --json | jq 'select(.mismatch) | .notes'
+resolvr compare example.com --json | jq 'select(.mismatch) | .notes'
 ```
 
 ---
@@ -433,22 +479,42 @@ dnstroubleshooter compare example.com --json | jq 'select(.mismatch) | .notes'
 
 ```bash
 # 1. Quick health check — instantly tells you if it's your resolver or the internet
-dnstroubleshooter health
+resolvr health
 
 # 2. Reproduce the problem under load — 20 queries, 5 at a time, tight timeout
-dnstroubleshooter random --real --count 20 --timeout 2s --retry 2 --parallel 5 --answers
+resolvr random --real --count 20 --timeout 2s --retry 2 --parallel 5 --answers
 
 # 3. Crosscheck failures to confirm the fault is at your local resolver
-dnstroubleshooter random --real --count 20 --timeout 2s --retry 2 --parallel 5 --answers --crosscheck
+resolvr random --real --count 20 --timeout 2s --retry 2 --parallel 5 --answers --crosscheck
 
 # 4. Sustained soak test to measure the baseline failure rate over time
-dnstroubleshooter stress --random --duration 10m
+resolvr stress --random --duration 10m
 ```
+
+### Track down "random" timeouts on your own resolver host
+
+When you can SSH to the box that runs your resolver (router, Pi-hole host, bind host, etc.), run `resolvr` there. The `Local host UDP` line surfaces socket receive-buffer overflow — packets the kernel silently dropped before the resolver ever saw them — which is the classic invisible cause of intermittent DNS timeouts on busy boxes.
+
+```bash
+# On the resolver host: compare bind, Pi-hole and an external reference, with fair caches
+resolvr random --real --count 50 \
+  --resolver 192.168.0.1:53 --resolver 127.0.0.1:8153 --resolver 8.8.8.8:53 \
+  --warm-cache --interleave
+```
+
+If the `Local host UDP` line reports drops, find the offender and the affected socket(s):
+
+```bash
+ss -uapm | sort                # look at the 'd' (drops) field; high values name the noisy app
+nstat -az; sleep 30; nstat | grep -i Udp   # confirm drops are happening live
+```
+
+Common culprits on home/office routers include UPnP/SSDP listeners binding one socket per network interface, mDNS, and other multicast-heavy services. Constraining those, or denying their multicast on irrelevant interfaces (docker bridges, WAN), typically fixes the DNS symptom.
 
 ### Check email infrastructure before going live
 
 ```bash
-dnstroubleshooter analyze yourdomain.com
+resolvr analyze yourdomain.com
 ```
 
 This single command checks SPF, DKIM, DMARC, MX reachability (SMTP ports), TLS, DNSSEC, and reverse DNS in one pass.
@@ -457,11 +523,11 @@ This single command checks SPF, DKIM, DMARC, MX reachability (SMTP ports), TLS, 
 
 ```bash
 # Compare your domain across Google, Cloudflare, Quad9, and your local resolver
-dnstroubleshooter compare yourdomain.com \
+resolvr compare yourdomain.com \
   --resolvers 8.8.8.8,1.1.1.1,9.9.9.9,system
 
 # Poll until all resolvers agree (simple shell loop)
-until dnstroubleshooter compare yourdomain.com --json | jq -e '.mismatch == false' > /dev/null; do
+until resolvr compare yourdomain.com --json | jq -e '.mismatch == false' > /dev/null; do
   echo "Still propagating…"; sleep 30
 done
 echo "Propagation complete"
@@ -471,13 +537,23 @@ echo "Propagation complete"
 
 ```bash
 # Query 50 real domains — see which are being blocked and in which mode
-dnstroubleshooter random --pihole --count 50 --reference-resolver 1.1.1.1
+resolvr random --pihole --count 50 --reference-resolver 1.1.1.1
 ```
 
 ### Continuous monitoring / scripting
 
 ```bash
 # Run every hour and alert if success rate drops below threshold
-dnstroubleshooter stress --random --duration 1m --json \
+resolvr stress --random --duration 1m --json \
   | jq -e '.success_rate >= 0.98' || echo "ALERT: DNS reliability degraded"
 ```
+
+---
+
+## License
+
+`resolvr` is released under the [MIT License](LICENSE).
+
+Copyright © 2026 [Tero Halla-aho](https://github.com/thallaa).
+
+You're free to use, modify, and redistribute this software — including in commercial work — provided you keep the copyright notice and the MIT permission notice from [`LICENSE`](LICENSE) in your copy. If you build something on top of `resolvr`, a link back to this repository is appreciated but not required beyond that attribution.

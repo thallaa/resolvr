@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Tero Halla-aho <https://github.com/thallaa>
+// SPDX-License-Identifier: MIT
+
 package smtp
 
 import (

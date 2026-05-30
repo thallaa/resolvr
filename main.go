@@ -1,7 +1,10 @@
+// Copyright (c) 2026 Tero Halla-aho <https://github.com/thallaa>
+// SPDX-License-Identifier: MIT
+
 package main
 
 import (
-	"dnstroubleshooter/cmd"
+	"github.com/thallaa/resolvr/cmd"
 	"os"
 )
 

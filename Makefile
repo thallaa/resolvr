@@ -1,4 +1,4 @@
-BINARY := dnstroubleshooter
+BINARY := resolvr
 BIN_DIR := bin
 
 .PHONY: build test lint install clean

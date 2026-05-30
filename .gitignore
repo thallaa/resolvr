@@ -1,2 +1,5 @@
 # Compiled binary
-/bin/dnstroubleshooter
+/bin/resolvr
+
+# Local-only scratch — user keeps this outside the repo
+/docs/spdx-header.txt

@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Tero Halla-aho <https://github.com/thallaa>
+// SPDX-License-Identifier: MIT
+
 package email
 
 import (
@@ -6,7 +9,7 @@ import (
 	"strconv"
 	"strings"
 
-	dnspkg "dnstroubleshooter/internal/dns"
+	dnspkg "github.com/thallaa/resolvr/internal/dns"
 
 	"github.com/miekg/dns"
 )

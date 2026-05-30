@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Tero Halla-aho <https://github.com/thallaa>
+// SPDX-License-Identifier: MIT
+
 package cmd
 
 import (
@@ -8,8 +11,8 @@ import (
 	"strings"
 	"time"
 
-	dnspkg "dnstroubleshooter/internal/dns"
-	"dnstroubleshooter/internal/report"
+	dnspkg "github.com/thallaa/resolvr/internal/dns"
+	"github.com/thallaa/resolvr/internal/report"
 
 	"github.com/fatih/color"
 	"github.com/miekg/dns"
