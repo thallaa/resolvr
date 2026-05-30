@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Tero Halla-aho <https://github.com/thallaa>
+// SPDX-License-Identifier: MIT
+
 package report
 
 import (
@@ -7,10 +10,10 @@ import (
 	"strings"
 	"time"
 
-	dnspkg "dnstroubleshooter/internal/dns"
-	"dnstroubleshooter/internal/email"
-	smtppkg "dnstroubleshooter/internal/smtp"
-	tlspkg "dnstroubleshooter/internal/tls"
+	dnspkg "github.com/thallaa/resolvr/internal/dns"
+	"github.com/thallaa/resolvr/internal/email"
+	smtppkg "github.com/thallaa/resolvr/internal/smtp"
+	tlspkg "github.com/thallaa/resolvr/internal/tls"
 
 	"github.com/fatih/color"
 	"github.com/olekukonko/tablewriter"
@@ -25,9 +28,9 @@ var (
 	gray   = color.New(color.FgHiBlack)
 )
 
-func ok(s string) string   { return green.Sprint(s) }
-func bad(s string) string  { return red.Sprint(s) }
-func warn(s string) string { return yellow.Sprint(s) }
+func ok(s string) string    { return green.Sprint(s) }
+func bad(s string) string   { return red.Sprint(s) }
+func warn(s string) string  { return yellow.Sprint(s) }
 func faint(s string) string { return gray.Sprint(s) }
 
 func checkMark(b bool) string {
@@ -228,7 +231,7 @@ func RenderRandomResults(w io.Writer, results []RandomResult, showAnswers bool) 
 		fmt.Fprintf(w, "\n  %s %d %s detected. Add %s to isolate whether your resolver is at fault",
 			warn("⚠"), timeoutCount, pluralize(timeoutCount, "timeout"), bold.Sprint("--crosscheck"))
 		if exampleDomain != "" {
-			fmt.Fprintf(w, ",\n  or run: dnstroubleshooter compare %s", exampleDomain)
+			fmt.Fprintf(w, ",\n  or run: resolvr compare %s", exampleDomain)
 		}
 		fmt.Fprintln(w)
 	}
@@ -416,7 +419,33 @@ func RenderHealthReport(w io.Writer, r *HealthReport) {
 	}
 	table.Render()
 
+	if r.Host != nil {
+		RenderHostUDP(w, r.Host)
+	}
+
 	fmt.Fprintf(w, "\n  Verdict: %s\n\n", r.Verdict)
+}
+
+// RenderHostUDP prints the local host's UDP packet-loss summary for a test run.
+// It is the smoking gun for buffer-overflow problems: datagrams dropped here
+// never reach the resolver and show up only as timeouts in the query tables.
+func RenderHostUDP(w io.Writer, h *HostUDPReport) {
+	fmt.Fprintf(w, "\n  %s  ", bold.Sprint("Local host UDP:"))
+	if h.RcvbufErrors == 0 {
+		fmt.Fprintf(w, "%s no receive-buffer drops during this run (%d datagrams)\n",
+			ok("✓"), h.Datagrams)
+		return
+	}
+	fmt.Fprintf(w, "%s %s datagrams dropped to receive-buffer overflow (%s of %d)\n",
+		bad("✗"),
+		bad(fmt.Sprintf("%d", h.RcvbufErrors)),
+		bad(fmt.Sprintf("%.1f%%", h.DropRate*100)),
+		h.Datagrams,
+	)
+	for port, drops := range h.SocketDrops {
+		fmt.Fprintf(w, "             %s socket(s) on port %d dropped %d\n", bad("→"), port, drops)
+	}
+	fmt.Fprintf(w, "             This is host-level packet loss, not a DNS misconfiguration.\n")
 }
 
 // RenderStressSummary prints the final statistics for a stress run.

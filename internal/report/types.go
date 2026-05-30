@@ -1,12 +1,15 @@
+// Copyright (c) 2026 Tero Halla-aho <https://github.com/thallaa>
+// SPDX-License-Identifier: MIT
+
 package report
 
 import (
 	"time"
 
-	dnspkg "dnstroubleshooter/internal/dns"
-	"dnstroubleshooter/internal/email"
-	smtppkg "dnstroubleshooter/internal/smtp"
-	tlspkg "dnstroubleshooter/internal/tls"
+	dnspkg "github.com/thallaa/resolvr/internal/dns"
+	"github.com/thallaa/resolvr/internal/email"
+	smtppkg "github.com/thallaa/resolvr/internal/smtp"
+	tlspkg "github.com/thallaa/resolvr/internal/tls"
 )
 
 // DomainReport is the top-level result for the analyze command.
@@ -25,9 +28,9 @@ type DomainReport struct {
 	CNAME string            `json:"cname,omitempty"`
 
 	// Email security
-	SPF   *email.SPFResult    `json:"spf,omitempty"`
-	DKIM  []email.DKIMResult  `json:"dkim,omitempty"`
-	DMARC *email.DMARCResult  `json:"dmarc,omitempty"`
+	SPF   *email.SPFResult   `json:"spf,omitempty"`
+	DKIM  []email.DKIMResult `json:"dkim,omitempty"`
+	DMARC *email.DMARCResult `json:"dmarc,omitempty"`
 
 	// Infrastructure
 	DNSSEC *dnspkg.DNSSECResult      `json:"dnssec,omitempty"`
@@ -38,12 +41,12 @@ type DomainReport struct {
 
 // CompareReport holds multi-resolver comparison results.
 type CompareReport struct {
-	Domain    string                       `json:"domain"`
-	Type      string                       `json:"type"`
-	Timestamp time.Time                    `json:"timestamp"`
-	Results   map[string]ResolverResult    `json:"results"`
-	Mismatch  bool                         `json:"mismatch"`
-	Notes     []string                     `json:"notes,omitempty"`
+	Domain    string                    `json:"domain"`
+	Type      string                    `json:"type"`
+	Timestamp time.Time                 `json:"timestamp"`
+	Results   map[string]ResolverResult `json:"results"`
+	Mismatch  bool                      `json:"mismatch"`
+	Notes     []string                  `json:"notes,omitempty"`
 }
 
 // ResolverResult holds averaged results for one resolver.
@@ -67,8 +70,8 @@ type PiholeResult struct {
 // RandomResult wraps a single DNS query result with retry metadata and resolved answers.
 type RandomResult struct {
 	Result     dnspkg.QueryResult `json:"result"`
-	Attempts   int                `json:"attempts"`             // 1 = succeeded first try, >1 = retried
-	Answers    []string           `json:"answers"`              // resolved IPs or record values
+	Attempts   int                `json:"attempts"` // 1 = succeeded first try, >1 = retried
+	Answers    []string           `json:"answers"`  // resolved IPs or record values
 	RealMode   bool               `json:"real_mode"`
 	Crosscheck *CrosscheckResult  `json:"crosscheck,omitempty"` // populated when --crosscheck is set
 }
@@ -85,10 +88,10 @@ type CrosscheckResult struct {
 type ResolverBreakdown struct {
 	Resolver    string        `json:"resolver"`
 	Total       int           `json:"total"`
-	Successes   int           `json:"successes"`   // NOERROR only
+	Successes   int           `json:"successes"` // NOERROR only
 	Timeouts    int           `json:"timeouts"`
-	Errors      int           `json:"errors"`      // network-level errors (CONNREFUSED etc.)
-	BadRCode    int           `json:"bad_rcode"`   // SERVFAIL, REFUSED, NXDOMAIN-in-real-mode, etc.
+	Errors      int           `json:"errors"`    // network-level errors (CONNREFUSED etc.)
+	BadRCode    int           `json:"bad_rcode"` // SERVFAIL, REFUSED, NXDOMAIN-in-real-mode, etc.
 	SuccessRate float64       `json:"success_rate"`
 	P50         time.Duration `json:"p50_ms"`
 	P95         time.Duration `json:"p95_ms"`
@@ -101,7 +104,21 @@ type HealthReport struct {
 	Domains   int                `json:"domains_tested"`
 	Local     HealthResolverStat `json:"local"`
 	Reference HealthResolverStat `json:"reference"`
+	Host      *HostUDPReport     `json:"host,omitempty"`
 	Verdict   string             `json:"verdict"`
+}
+
+// HostUDPReport captures how many UDP datagrams the local host dropped during a
+// test run. It is populated only on Linux (where the kernel counters are
+// readable without privileges) and surfaces socket receive-buffer overflow —
+// packet loss that masquerades as random DNS timeouts. SocketDrops maps a local
+// port (e.g. a resolver's listening port) to drops attributed to its sockets.
+type HostUDPReport struct {
+	Datagrams    uint64         `json:"datagrams"` // datagrams the host took in during the run
+	InErrors     uint64         `json:"in_errors"`
+	RcvbufErrors uint64         `json:"rcvbuf_errors"` // receive-buffer overflow drops
+	DropRate     float64        `json:"drop_rate"`     // RcvbufErrors / datagrams
+	SocketDrops  map[int]uint64 `json:"socket_drops,omitempty"`
 }
 
 // HealthResolverStat summarises query outcomes for one resolver.

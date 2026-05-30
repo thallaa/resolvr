@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Tero Halla-aho <https://github.com/thallaa>
+// SPDX-License-Identifier: MIT
+
 package cmd
 
 import (
@@ -12,19 +15,20 @@ import (
 
 // GlobalConfig holds flags shared across all subcommands.
 type GlobalConfig struct {
-	Resolvers []string
-	Timeout   time.Duration
-	JSON      bool
-	NoColor   bool
-	Verbose   bool
+	Resolvers    []string
+	Timeout      time.Duration
+	JSON         bool
+	NoColor      bool
+	Verbose      bool
+	NoHostChecks bool
 }
 
 var Cfg GlobalConfig
 
 var rootCmd = &cobra.Command{
-	Use:   "dnstroubleshooter",
+	Use:   "resolvr",
 	Short: "DNS troubleshooting toolkit",
-	Long: `dnstroubleshooter is a CLI tool for diagnosing DNS and email infrastructure issues.
+	Long: `resolvr is a CLI tool for diagnosing DNS and email infrastructure issues.
 
 It can fire cache-busting random queries, run long reliability tests, and perform
 deep per-domain analysis covering DNS records, SPF/DKIM/DMARC, SMTP, DNSSEC, TLS,
@@ -47,6 +51,7 @@ func init() {
 	rootCmd.PersistentFlags().BoolVar(&Cfg.JSON, "json", false, "Emit JSON output (suppresses progress bars and color)")
 	rootCmd.PersistentFlags().BoolVar(&Cfg.NoColor, "no-color", false, "Disable ANSI color output")
 	rootCmd.PersistentFlags().BoolVar(&Cfg.Verbose, "verbose", false, "Print raw DNS responses")
+	rootCmd.PersistentFlags().BoolVar(&Cfg.NoHostChecks, "no-host-checks", false, "Skip reading local-host UDP packet-loss counters (Linux-only; reads world-readable /proc, no root needed)")
 
 	rootCmd.AddCommand(randomCmd)
 	rootCmd.AddCommand(stressCmd)

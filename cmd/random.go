@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Tero Halla-aho <https://github.com/thallaa>
+// SPDX-License-Identifier: MIT
+
 package cmd
 
 import (
@@ -11,9 +14,9 @@ import (
 	"sync"
 	"time"
 
-	domainspkg "dnstroubleshooter/internal/domains"
-	dnspkg "dnstroubleshooter/internal/dns"
-	"dnstroubleshooter/internal/report"
+	dnspkg "github.com/thallaa/resolvr/internal/dns"
+	domainspkg "github.com/thallaa/resolvr/internal/domains"
+	"github.com/thallaa/resolvr/internal/report"
 
 	"github.com/miekg/dns"
 	"github.com/schollz/progressbar/v3"
@@ -246,6 +249,19 @@ func runRandomBasic(domains []string, qtype uint16, resolvers []string, client *
 		}
 	}
 
+	// Snapshot local-host UDP counters around the measured run (after warming, so
+	// warm-up traffic isn't counted) to surface host packet loss. printHostFooter
+	// renders the delta after the results, and is a no-op off Linux or in JSON mode.
+	hostBefore := captureHostUDP(resolvers)
+	printHostFooter := func() {
+		if Cfg.JSON {
+			return
+		}
+		if rep := hostUDPReport(hostBefore, captureHostUDP(resolvers)); rep != nil {
+			report.RenderHostUDP(os.Stdout, rep)
+		}
+	}
+
 	// --interleave: query all resolvers per-domain (shuffled order) in a single
 	// pass, so cold lookups are spread across resolvers instead of all landing on
 	// the primary. Only meaningful with more than one resolver.
@@ -268,6 +284,7 @@ func runRandomBasic(domains []string, qtype uint16, resolvers []string, client *
 			breakdowns = append(breakdowns, resolverBreakdown(res, byResolver[res]))
 		}
 		report.RenderResolverBreakdown(os.Stdout, breakdowns)
+		printHostFooter()
 		return nil
 	}
 
@@ -303,6 +320,7 @@ func runRandomBasic(domains []string, qtype uint16, resolvers []string, client *
 		report.RenderResolverBreakdown(os.Stdout, breakdowns)
 	}
 
+	printHostFooter()
 	return nil
 }
 
