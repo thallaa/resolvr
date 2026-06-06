@@ -10,21 +10,21 @@ import (
 	"github.com/miekg/dns"
 )
 
-// DNSSECResult holds the chain-of-trust validation outcome for a domain.
+// DNSSECResult holds DNSSEC evidence returned by the configured recursive resolver.
 type DNSSECResult struct {
 	Domain      string   `json:"domain"`
 	Signed      bool     `json:"signed"`       // RRSIG records present in A/AAAA response
 	DNSKEYFound bool     `json:"dnskey_found"` // DNSKEY records present at this domain
-	DSPresent   bool     `json:"ds_present"`   // DS record exists at parent zone
-	ValidSig    bool     `json:"valid_sig"`    // RRSIG verified against DNSKEY
+	DSPresent   bool     `json:"ds_present"`   // Recursive resolver returned a DS record for this domain
+	ValidSig    bool     `json:"valid_sig"`    // RRSIG verified against DNSKEY when enough records were returned
 	Errors      []string `json:"errors,omitempty"`
 	Warnings    []string `json:"warnings,omitempty"`
 }
 
-// ValidateDNSSEC performs a DNSSEC check for domain.
-// It queries with the DO bit set, inspects RRSIG/DNSKEY/DS records, and
-// attempts to verify at least one signature. Full recursive root-to-leaf
-// chain validation is noted as a caveat where not possible.
+// ValidateDNSSEC performs a DNSSEC evidence check for domain.
+// It queries the configured recursive resolver with the DO bit set, inspects
+// RRSIG/DNSKEY/DS records, and attempts to verify at least one returned
+// signature. This is not a full authoritative root-to-leaf validator.
 func (c *Client) ValidateDNSSEC(ctx context.Context, domain string) DNSSECResult {
 	result := DNSSECResult{Domain: domain}
 
@@ -45,9 +45,9 @@ func (c *Client) ValidateDNSSEC(ctx context.Context, domain string) DNSSECResult
 				break
 			}
 		}
-		// RRSIGs may also be in the Extra section with AD bit
+		// Recursive resolvers may place DNSSEC evidence outside Answer.
 		if !result.Signed {
-			for _, rr := range aResult.Extra {
+			for _, rr := range append(aResult.Authority, aResult.Extra...) {
 				if _, ok := rr.(*dns.RRSIG); ok {
 					result.Signed = true
 					break
@@ -68,19 +68,20 @@ func (c *Client) ValidateDNSSEC(ctx context.Context, domain string) DNSSECResult
 		}
 	}
 
-	// Step 3: Fetch DS record from parent zone
-	parent := parentZone(domain)
-	if parent != "" {
+	// Step 3: Ask the recursive resolver for the DS RRset at this domain name.
+	// The authoritative owner of that data is the parent zone, but this function
+	// intentionally reports the resolver's returned evidence rather than walking
+	// the authoritative chain itself.
+	if parentZone(domain) != "" {
 		dsResult := c.QueryDNSSEC(ctx, domain, dns.TypeDS, resolver)
 		if dsResult.Error == nil && dsResult.RCode == dns.RcodeSuccess {
-			for _, rr := range dsResult.Answers {
+			for _, rr := range append(dsResult.Answers, dsResult.Authority...) {
 				if _, ok := rr.(*dns.DS); ok {
 					result.DSPresent = true
 					break
 				}
 			}
 		}
-		_ = parent
 	}
 
 	// Step 4: Attempt to verify an RRSIG against a DNSKEY
@@ -91,7 +92,7 @@ func (c *Client) ValidateDNSSEC(ctx context.Context, domain string) DNSSECResult
 
 		aResultVerify := c.QueryDNSSEC(ctx, domain, dns.TypeA, resolver)
 		if aResultVerify.Error == nil {
-			for _, rr := range aResultVerify.Answers {
+			for _, rr := range append(aResultVerify.Answers, aResultVerify.Authority...) {
 				if sig, ok := rr.(*dns.RRSIG); ok && sig.TypeCovered == dns.TypeA {
 					rrsigs = append(rrsigs, sig)
 				} else if rr.Header().Rrtype == dns.TypeA {
@@ -123,8 +124,9 @@ func (c *Client) ValidateDNSSEC(ctx context.Context, domain string) DNSSECResult
 	if !result.Signed && !result.DNSKEYFound {
 		result.Warnings = append(result.Warnings, "Domain does not appear to be DNSSEC-signed")
 	} else if result.Signed && !result.DSPresent {
-		result.Warnings = append(result.Warnings, "Domain is signed but no DS record found at parent — chain of trust is broken")
+		result.Warnings = append(result.Warnings, "Resolver returned signatures but no DS evidence; this may mean an unsigned delegation, incomplete resolver evidence, or a broken chain")
 	}
+	result.Warnings = append(result.Warnings, "DNSSEC result is based on recursive resolver evidence, not a full authoritative chain validation")
 
 	return result
 }

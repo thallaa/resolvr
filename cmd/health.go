@@ -6,7 +6,6 @@ package cmd
 import (
 	"context"
 	"fmt"
-	"net"
 	"os"
 	"sort"
 	"sync"
@@ -54,15 +53,19 @@ type healthPair struct {
 }
 
 func runHealth(cmd *cobra.Command, args []string) error {
+	if err := validateCount("--count", healthCount); err != nil {
+		return err
+	}
+
 	client := dnspkg.NewClient(Cfg.Resolvers, Cfg.Timeout, Cfg.Verbose)
 	localResolver, err := client.PrimaryResolver()
 	if err != nil {
 		return err
 	}
 
-	refResolver := healthReference
-	if _, _, e := net.SplitHostPort(refResolver); e != nil {
-		refResolver = refResolver + ":53"
+	refResolver, err := normalizeResolverAddress(healthReference)
+	if err != nil {
+		return err
 	}
 
 	domains := domainspkg.Random(healthCount)

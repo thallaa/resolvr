@@ -30,10 +30,13 @@ var analyzeCmd = &cobra.Command{
   • SPF record parsing and RFC 7208 lookup-count validation
   • DKIM selector discovery (probes common selectors)
   • DMARC policy and alignment settings
-  • DNSSEC chain-of-trust validation
+  • DNSSEC evidence returned by the configured recursive resolver
   • TLS certificate expiry and chain inspection
   • SMTP port availability on all MX hosts (ports 25, 465, 587)
-  • Reverse DNS (PTR) and forward-confirmed reverse DNS (FCrDNS)`,
+  • Reverse DNS (PTR) and forward-confirmed reverse DNS (FCrDNS)
+
+Note: TLS and SMTP checks open outbound TCP connections to the target domain and
+its MX hosts. Use --skip-tls or --skip-smtp to disable those active probes.`,
 	Args: cobra.ExactArgs(1),
 	RunE: runAnalyze,
 }
@@ -55,10 +58,10 @@ func init() {
 
 // statusPrinter serializes progress lines to stderr.
 type statusPrinter struct {
-	mu      sync.Mutex
-	bar     *progressbar.ProgressBar
-	total   int
-	done    int
+	mu       sync.Mutex
+	bar      *progressbar.ProgressBar
+	total    int
+	done     int
 	jsonMode bool
 }
 
@@ -107,6 +110,9 @@ func (sp *statusPrinter) update(name string, success bool, note string) {
 
 func runAnalyze(cmd *cobra.Command, args []string) error {
 	domain := args[0]
+	if err := validateAnalyzeOptions(domain); err != nil {
+		return err
+	}
 	client := dnspkg.NewClient(Cfg.Resolvers, Cfg.Timeout, Cfg.Verbose)
 
 	resolver, err := client.PrimaryResolver()

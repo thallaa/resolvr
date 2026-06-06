@@ -7,7 +7,6 @@ import (
 	"context"
 	"fmt"
 	"math/rand"
-	"net"
 	"os"
 	"sort"
 	"strings"
@@ -104,6 +103,15 @@ func init() {
 }
 
 func runRandom(cmd *cobra.Command, args []string) error {
+	if err := validateRandomOptions(); err != nil {
+		return err
+	}
+	if randomCrosscheck {
+		if _, err := normalizeResolverAddress(randomCrosscheckResolver); err != nil {
+			return err
+		}
+	}
+
 	qtype, ok := dns.StringToType[randomType]
 	if !ok {
 		return fmt.Errorf("unknown DNS type: %s", randomType)
@@ -137,9 +145,9 @@ func runRandom(cmd *cobra.Command, args []string) error {
 	localResolver := resolvers[0]
 
 	if randomPihole {
-		ref := randomRefResolver
-		if _, _, e := net.SplitHostPort(ref); e != nil {
-			ref = ref + ":53"
+		ref, err := normalizeResolverAddress(randomRefResolver)
+		if err != nil {
+			return err
 		}
 		return runRandomPihole(domains, qtype, localResolver, ref, client)
 	}
@@ -331,9 +339,15 @@ func crosscheckFailures(results []report.RandomResult, qtype uint16, client *dns
 	if !randomCrosscheck {
 		return
 	}
-	ref := randomCrosscheckResolver
-	if _, _, e := net.SplitHostPort(ref); e != nil {
-		ref = ref + ":53"
+	ref, err := normalizeResolverAddress(randomCrosscheckResolver)
+	if err != nil {
+		for i := range results {
+			if results[i].Result.TimedOut || results[i].Result.Error != nil {
+				results[i].Result.Error = err
+				results[i].Result.ErrorKind = "BAD RESOLVER"
+			}
+		}
+		return
 	}
 	var failedIdx []int
 	for i, rr := range results {

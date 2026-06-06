@@ -6,8 +6,8 @@ package smtp
 import (
 	"bufio"
 	"context"
-	"fmt"
 	"net"
+	"strconv"
 	"time"
 )
 
@@ -27,11 +27,13 @@ var SMTPPorts = []int{25, 465, 587}
 // ProbePort attempts a TCP connection to host:port and reads the banner.
 func ProbePort(ctx context.Context, host string, port int, timeout time.Duration) PortProbeResult {
 	result := PortProbeResult{Host: host, Port: port}
-	addr := fmt.Sprintf("%s:%d", host, port)
+	addr := net.JoinHostPort(host, strconv.Itoa(port))
+	probeCtx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
 
 	start := time.Now()
-	var d net.Dialer
-	conn, err := d.DialContext(ctx, "tcp", addr)
+	d := net.Dialer{Timeout: timeout}
+	conn, err := d.DialContext(probeCtx, "tcp", addr)
 	result.Latency = time.Since(start)
 
 	if err != nil {

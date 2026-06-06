@@ -15,13 +15,13 @@ import (
 
 // SPFResult holds the parsed SPF record for a domain.
 type SPFResult struct {
-	Raw         string         `json:"raw"`
-	Version     string         `json:"version"`
-	Mechanisms  []SPFMechanism `json:"mechanisms"`
-	AllQualifier string        `json:"all_qualifier"` // "+", "-", "~", "?"
-	Valid        bool          `json:"valid"`
-	Warnings     []string      `json:"warnings,omitempty"`
-	LookupCount  int           `json:"lookup_count"`
+	Raw          string         `json:"raw"`
+	Version      string         `json:"version"`
+	Mechanisms   []SPFMechanism `json:"mechanisms"`
+	AllQualifier string         `json:"all_qualifier"` // "+", "-", "~", "?"
+	Valid        bool           `json:"valid"`
+	Warnings     []string       `json:"warnings,omitempty"`
+	LookupCount  int            `json:"lookup_count"`
 }
 
 // SPFMechanism represents a single SPF mechanism token.

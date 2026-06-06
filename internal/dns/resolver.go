@@ -7,6 +7,7 @@ import (
 	"context"
 	"fmt"
 	"net"
+	"os"
 	"strings"
 	"time"
 
@@ -15,20 +16,21 @@ import (
 
 // QueryResult holds the outcome of a single DNS query.
 type QueryResult struct {
-	Domain    string
-	Resolver  string
-	Type      uint16
-	Latency   time.Duration
-	RCode     int
-	Answers   []dns.RR
-	Extra     []dns.RR
-	Truncated bool
-	TimedOut  bool
-	Error     error
+	Domain    string        `json:"domain"`
+	Resolver  string        `json:"resolver"`
+	Type      uint16        `json:"type"`
+	Latency   time.Duration `json:"latency_ms"`
+	RCode     int           `json:"rcode"`
+	Answers   []dns.RR      `json:"answers,omitempty"`
+	Authority []dns.RR      `json:"authority,omitempty"`
+	Extra     []dns.RR      `json:"extra,omitempty"`
+	Truncated bool          `json:"truncated"`
+	TimedOut  bool          `json:"timed_out"`
+	Error     error         `json:"error,omitempty"`
 	// ErrorKind is a short human-readable label for the error category, e.g.
 	// "CONNREFUSED", "CONNRESET", "TIMEOUT". Empty when Error is nil.
-	ErrorKind string
-	Timestamp time.Time
+	ErrorKind string    `json:"error_kind,omitempty"`
+	Timestamp time.Time `json:"timestamp"`
 }
 
 // RCodeString returns the human-readable rcode.
@@ -174,6 +176,9 @@ func (c *Client) queryOne(ctx context.Context, domain string, qtype uint16, reso
 		}
 		return result
 	}
+	if c.verbose {
+		fmt.Fprintf(os.Stderr, "\n;; DNS response from %s for %s %s\n%s\n", resolver, dns.Fqdn(domain), TypeName(qtype), r.String())
+	}
 
 	if r.Truncated {
 		// Retry over TCP
@@ -190,11 +195,15 @@ func (c *Client) queryOne(ctx context.Context, domain string, qtype uint16, reso
 			}
 			return result
 		}
+		if c.verbose {
+			fmt.Fprintf(os.Stderr, "\n;; DNS TCP response from %s for %s %s\n%s\n", resolver, dns.Fqdn(domain), TypeName(qtype), r.String())
+		}
 		result.Truncated = true
 	}
 
 	result.RCode = r.Rcode
 	result.Answers = r.Answer
+	result.Authority = r.Ns
 	result.Extra = r.Extra
 	return result
 }
@@ -218,6 +227,18 @@ func (c *Client) QueryDNSSEC(ctx context.Context, domain string, qtype uint16, r
 		Timeout: c.timeout,
 	}
 
+	if deadline, ok := ctx.Deadline(); ok {
+		remaining := time.Until(deadline)
+		if remaining <= 0 {
+			result.Error = context.DeadlineExceeded
+			result.TimedOut = true
+			return result
+		}
+		if remaining < client.Timeout {
+			client.Timeout = remaining
+		}
+	}
+
 	r, rtt, err := client.Exchange(m, resolver)
 	result.Latency = rtt
 
@@ -230,6 +251,9 @@ func (c *Client) QueryDNSSEC(ctx context.Context, domain string, qtype uint16, r
 			result.ErrorKind = classifyError(err)
 		}
 		return result
+	}
+	if c.verbose {
+		fmt.Fprintf(os.Stderr, "\n;; DNSSEC response from %s for %s %s\n%s\n", resolver, dns.Fqdn(domain), TypeName(qtype), r.String())
 	}
 
 	if r.Truncated {
@@ -246,10 +270,14 @@ func (c *Client) QueryDNSSEC(ctx context.Context, domain string, qtype uint16, r
 			}
 			return result
 		}
+		if c.verbose {
+			fmt.Fprintf(os.Stderr, "\n;; DNSSEC TCP response from %s for %s %s\n%s\n", resolver, dns.Fqdn(domain), TypeName(qtype), r.String())
+		}
 	}
 
 	result.RCode = r.Rcode
 	result.Answers = r.Answer
+	result.Authority = r.Ns
 	result.Extra = r.Extra
 	return result
 }
@@ -258,8 +286,7 @@ func (c *Client) QueryDNSSEC(ctx context.Context, domain string, qtype uint16, r
 func SystemResolvers() ([]string, error) {
 	config, err := dns.ClientConfigFromFile("/etc/resolv.conf")
 	if err != nil {
-		// Fallback to a well-known public resolver
-		return []string{"8.8.8.8:53"}, nil
+		return nil, err
 	}
 	var addrs []string
 	port := config.Port
@@ -271,7 +298,7 @@ func SystemResolvers() ([]string, error) {
 		addrs = append(addrs, addr)
 	}
 	if len(addrs) == 0 {
-		return []string{"8.8.8.8:53"}, nil
+		return nil, fmt.Errorf("no nameservers found in /etc/resolv.conf")
 	}
 	return addrs, nil
 }

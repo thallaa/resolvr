@@ -7,6 +7,7 @@ import (
 	"context"
 	"crypto/tls"
 	"fmt"
+	"net"
 	"time"
 )
 
@@ -28,13 +29,17 @@ type CertResult struct {
 func CheckCert(ctx context.Context, domain string, timeout time.Duration) CertResult {
 	result := CertResult{Domain: domain}
 
+	probeCtx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+
 	dialer := &tls.Dialer{
+		NetDialer: &net.Dialer{Timeout: timeout},
 		Config: &tls.Config{
 			ServerName: domain,
 		},
 	}
 
-	conn, err := dialer.DialContext(ctx, "tcp", domain+":443")
+	conn, err := dialer.DialContext(probeCtx, "tcp", net.JoinHostPort(domain, "443"))
 	if err != nil {
 		result.Error = err.Error()
 		return result

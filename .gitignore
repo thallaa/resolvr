@@ -3,3 +3,6 @@
 
 # Local-only scratch — user keeps this outside the repo
 /docs/spdx-header.txt
+
+# Local agent instructions may contain private remote/token handling notes
+AGENTS.md

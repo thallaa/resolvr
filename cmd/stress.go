@@ -46,6 +46,16 @@ func init() {
 }
 
 func runStress(cmd *cobra.Command, args []string) error {
+	if err := validateDuration("--duration", stressDuration); err != nil {
+		return err
+	}
+	if err := validateDuration("--interval", stressInterval); err != nil {
+		return err
+	}
+	if stressInterval > stressDuration {
+		return fmt.Errorf("--interval must be <= --duration")
+	}
+
 	if stressDomain == "" && !stressRandom {
 		return fmt.Errorf("specify either --domain <domain> or --random")
 	}
@@ -103,6 +113,9 @@ func runStress(cmd *cobra.Command, args []string) error {
 		case <-ctx.Done():
 			goto done
 		case <-ticker.C:
+			if ctx.Err() != nil {
+				goto done
+			}
 			// Pick resolver round-robin if multiple
 			resolver := resolvers[resolverIdx%len(resolvers)]
 			resolverIdx++
@@ -114,7 +127,7 @@ func runStress(cmd *cobra.Command, args []string) error {
 				domain = stressDomain
 			}
 
-			result := client.QueryAt(context.Background(), domain, qtype, resolver)
+			result := client.QueryAt(ctx, domain, qtype, resolver)
 			stats.Record(result)
 			queryCount++
 

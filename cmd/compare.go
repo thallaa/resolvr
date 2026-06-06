@@ -49,6 +49,9 @@ func init() {
 
 func runCompare(cmd *cobra.Command, args []string) error {
 	domain := args[0]
+	if err := validateCount("--count", compareCount); err != nil {
+		return err
+	}
 
 	qtype, ok := dns.StringToType[compareType]
 	if !ok {
@@ -62,23 +65,14 @@ func runCompare(cmd *cobra.Command, args []string) error {
 		resolversRaw = Cfg.Resolvers
 	}
 
-	// Expand "system" entries
-	var resolvers []string
-	for _, r := range resolversRaw {
-		if r == "system" {
-			sys, err := dnspkg.SystemResolvers()
-			if err == nil {
-				resolvers = append(resolvers, sys...)
-			}
-		} else {
-			if !strings.Contains(r, ":") {
-				r = r + ":53"
-			}
-			resolvers = append(resolvers, r)
-		}
+	resolversRaw, err := normalizeResolverList(resolversRaw)
+	if err != nil {
+		return err
 	}
-	if len(resolvers) == 0 {
-		return fmt.Errorf("no resolvers configured")
+	clientForResolvers := dnspkg.NewClient(resolversRaw, Cfg.Timeout, Cfg.Verbose)
+	resolvers, err := clientForResolvers.Resolvers()
+	if err != nil {
+		return err
 	}
 
 	client := dnspkg.NewClient(resolvers, Cfg.Timeout, Cfg.Verbose)

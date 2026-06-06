@@ -30,6 +30,7 @@ resolvr compare example.com
   - [analyze](#analyze)
   - [compare](#compare)
 - [Output formats](#output-formats)
+- [Network and privacy behavior](#network-and-privacy-behavior)
 - [Common workflows](#common-workflows)
 - [License](#license)
 
@@ -38,6 +39,14 @@ resolvr compare example.com
 ## Installation
 
 Requires **Go 1.22** or later.
+
+After the first public tag is published, install with:
+
+```bash
+go install github.com/thallaa/resolvr@latest
+```
+
+For local development or before a tagged release:
 
 ```bash
 git clone https://github.com/thallaa/resolvr
@@ -57,7 +66,7 @@ cp bin/resolvr /usr/local/bin/
 
 ## Global flags
 
-These flags apply to every subcommand and must be placed **before** the subcommand name.
+These inherited flags apply to every subcommand and may be placed before or after the subcommand name.
 
 | Flag | Default | Description |
 |------|---------|-------------|
@@ -65,8 +74,8 @@ These flags apply to every subcommand and must be placed **before** the subcomma
 | `--timeout <duration>` | `5s` | Per-query timeout. Accepts Go duration strings: `500ms`, `2s`, `1m`. |
 | `--json` | false | Emit machine-readable JSON to stdout. Suppresses progress bars and ANSI colour. |
 | `--no-color` | false | Disable ANSI colour in terminal output. |
-| `--verbose` | false | Print raw DNS response messages. |
 | `--no-host-checks` | false | Skip reading local-host UDP packet-loss counters. The default (on) reads world-readable `/proc/net/snmp` and `/proc/net/udp` on Linux — no `sudo` required — and is a silent no-op on macOS and other platforms. |
+| `--verbose` | false | Print raw DNS response messages to stderr. |
 
 **Examples:**
 
@@ -163,7 +172,7 @@ Two mutually exclusive modes control which domains are queried.
 
 **Hex mode (default):** generates random hex labels guaranteed not to exist, e.g. `b7c60a8fc5a787c8.com`. Every response should be `NXDOMAIN`; anything else indicates DNS hijacking or a captive portal.
 
-**Real mode (`--real`):** picks from an embedded list of ~270 popular real-world domains. Every response should be `NOERROR`; failures indicate resolver problems.
+**Real mode (`--real`):** picks from an embedded list of 315 popular real-world domains. Every response should be `NOERROR`; failures indicate resolver problems.
 
 #### Flags
 
@@ -237,6 +246,10 @@ The verdict line at the end tells you where the problem lies:
 → 2/4 timed-out domains resolved on 8.8.8.8:53 (partial local resolver failure)
 → None of the timed-out domains resolved on 8.8.8.8:53 either — domains may be globally unreachable
 ```
+
+#### Safety limits
+
+`random` validates public inputs before sending traffic: `--count` must be 1-10000, `--label-len` must be 1-63, `--retry` must be 0-10, and `--parallel` must be 1-500. Custom `--domain-list` files are limited to 10000 non-comment entries.
 
 #### Examples
 
@@ -328,6 +341,8 @@ resolvr stress --random --duration 5m --json > stress.json
 
 Perform a comprehensive inspection of a single domain. All checks run concurrently where possible; a live progress bar tracks each step.
 
+`analyze` performs active TLS and SMTP probes by default. Use `--skip-tls` or `--skip-smtp` to disable those active probes.
+
 ```
 resolvr analyze <domain>
 ```
@@ -340,10 +355,10 @@ resolvr analyze <domain>
 | **SPF** | Fetches and parses the SPF TXT record. Validates syntax, counts DNS lookups against the RFC 7208 limit of 10, and reports the `all` qualifier (`-all` = strict, `~all` = soft fail, `+all` = insecure). |
 | **DKIM** | Probes a list of common selectors (`default`, `google`, `selector1`, `selector2`, `k1`, `mail`, `dkim`, `smtp`, `email`, …). Reports which selectors have a published key and the key type (RSA/Ed25519). |
 | **DMARC** | Fetches `_dmarc.<domain>`, parses `p=`, `pct=`, `aspf=`, `adkim=` tags, and warns about common misconfigurations. |
-| **DNSSEC** | Checks for RRSIG records (signed), DNSKEY presence, DS record at the parent, and validates the signature. |
+| **DNSSEC** | Checks DNSSEC evidence returned by the configured recursive resolver: RRSIG records, DNSKEY presence, DS records, and signature verification when enough records are returned. This is not a full authoritative root-to-leaf validation. |
 | **TLS** | Opens a TLS connection to port 443, inspects the leaf certificate (subject, issuer, SANs, expiry), and validates the chain. Expiry warnings at ≤30 days; critical at ≤14 days. |
 | **PTR / FCrDNS** | Performs reverse DNS (PTR) lookups for every A and AAAA address, then forward-confirms that the PTR name resolves back to the original IP (FCrDNS). |
-| **SMTP** | Probes ports 25, 465, and 587 on every MX host and reports open/closed status and the banner. |
+| **SMTP** | Opens TCP connections to ports 25, 465, and 587 on every MX host and reports open/closed status and the banner. These connection attempts may be logged or blocked by networks. |
 
 #### Flags
 
@@ -442,7 +457,7 @@ Coloured tables rendered with ANSI escape codes. Latency values are colour-coded
 
 ### JSON (`--json`)
 
-All commands support `--json`, which writes a single JSON object or array to stdout and suppresses the progress bar, colour, and headers. The schema matches the internal Go types:
+All commands support `--json`, which writes a single JSON object or array to stdout and suppresses the progress bar, colour, and headers. JSON is intended for automation, but field names may still evolve before a stable v1 release. Duration fields ending in `_ms` are encoded as milliseconds:
 
 | Command | JSON root type |
 |---------|---------------|
@@ -472,6 +487,25 @@ resolvr compare example.com --json | jq 'select(.mismatch) | .notes'
 ```
 
 ---
+
+## Network and privacy behavior
+
+`resolvr` is an active diagnostic tool. Depending on the command and flags, it may contact:
+
+- the configured resolver from `--resolver` or `/etc/resolv.conf`;
+- public reference resolvers such as `8.8.8.8:53` for `health`, `compare`, Pi-hole detection, and `--crosscheck`;
+- authoritative/upstream DNS infrastructure for the queried domains through whichever resolver you use;
+- `<domain>:443` during TLS certificate checks in `analyze`;
+- MX hosts on TCP ports 25, 465, and 587 during SMTP checks in `analyze`;
+- local Linux `/proc/net/snmp` and `/proc/net/udp` for host UDP diagnostics.
+
+If `/etc/resolv.conf` cannot be read or contains no nameservers, `system` resolver expansion now fails instead of silently falling back to a public resolver.
+
+JSON output is intended for automation but can include full diagnostic details: queried domains, resolver IPs, DNS TXT/SPF/DMARC records, DKIM public keys, TLS SANs, SMTP banners, errors, and timestamps. Review or redact JSON before sharing it publicly. The JSON field names are documented by the current CLI output and may still evolve before a stable v1 release.
+
+### Shell completion
+
+Cobra provides a generated `completion` command. Run `resolvr completion --help` for shell-specific setup.
 
 ## Common workflows
 

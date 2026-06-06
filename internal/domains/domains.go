@@ -15,6 +15,8 @@ import (
 //go:embed list.txt
 var embeddedList string
 
+const maxCustomDomainListEntries = 10000
+
 // all holds the parsed lines from the embedded list.
 var all []string
 
@@ -66,7 +68,13 @@ func RandomFromFile(path string, n int) ([]string, error) {
 		line := strings.TrimSpace(scanner.Text())
 		if line != "" && !strings.HasPrefix(line, "#") {
 			lines = append(lines, line)
+			if len(lines) > maxCustomDomainListEntries {
+				return nil, fmt.Errorf("domain list %s has more than %d entries", path, maxCustomDomainListEntries)
+			}
 		}
+	}
+	if err := scanner.Err(); err != nil {
+		return nil, fmt.Errorf("reading domain list %s: %w", path, err)
 	}
 	if len(lines) == 0 {
 		return nil, fmt.Errorf("no domains found in %s", path)

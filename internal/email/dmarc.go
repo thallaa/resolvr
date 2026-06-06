@@ -16,17 +16,17 @@ import (
 
 // DMARCResult holds the parsed DMARC policy for a domain.
 type DMARCResult struct {
-	Raw        string   `json:"raw"`
-	Version    string   `json:"version"`
-	Policy     string   `json:"policy"`     // "none", "quarantine", "reject"
-	SubPolicy  string   `json:"sub_policy"` // sp=
-	SPFAlign   string   `json:"spf_align"`  // "r" or "s"
-	DKIMAlign  string   `json:"dkim_align"` // "r" or "s"
-	Pct        int      `json:"pct"`
-	ReportURIs []string `json:"report_uris,omitempty"` // rua=
+	Raw          string   `json:"raw"`
+	Version      string   `json:"version"`
+	Policy       string   `json:"policy"`     // "none", "quarantine", "reject"
+	SubPolicy    string   `json:"sub_policy"` // sp=
+	SPFAlign     string   `json:"spf_align"`  // "r" or "s"
+	DKIMAlign    string   `json:"dkim_align"` // "r" or "s"
+	Pct          int      `json:"pct"`
+	ReportURIs   []string `json:"report_uris,omitempty"`   // rua=
 	ForensicURIs []string `json:"forensic_uris,omitempty"` // ruf=
-	Valid      bool     `json:"valid"`
-	Warnings   []string `json:"warnings,omitempty"`
+	Valid        bool     `json:"valid"`
+	Warnings     []string `json:"warnings,omitempty"`
 }
 
 // FetchDMARC retrieves and parses the DMARC TXT record at _dmarc.<domain>.
@@ -57,10 +57,10 @@ func FetchDMARC(ctx context.Context, client *dnspkg.Client, domain string) (*DMA
 
 func parseDMARC(raw string) *DMARCResult {
 	r := &DMARCResult{
-		Raw:      raw,
-		Valid:    true,
-		Pct:      100, // default per RFC 7489
-		SPFAlign: "r",
+		Raw:       raw,
+		Valid:     true,
+		Pct:       100, // default per RFC 7489
+		SPFAlign:  "r",
 		DKIMAlign: "r",
 	}
 

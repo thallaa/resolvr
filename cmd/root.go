@@ -6,6 +6,8 @@ package cmd
 import (
 	"fmt"
 	"net"
+	"net/netip"
+	"strconv"
 	"strings"
 	"time"
 
@@ -37,6 +39,9 @@ and reverse DNS.`,
 		if Cfg.NoColor || Cfg.JSON {
 			color.NoColor = true
 		}
+		if err := validateDuration("--timeout", Cfg.Timeout); err != nil {
+			return err
+		}
 		return normalizeResolvers()
 	},
 }
@@ -63,13 +68,61 @@ func init() {
 // normalizeResolvers ensures each resolver address has a port.
 func normalizeResolvers() error {
 	for i, r := range Cfg.Resolvers {
-		if r == "system" {
-			continue
+		normalized, err := normalizeResolverAddress(r)
+		if err != nil {
+			return err
 		}
-		if _, _, err := net.SplitHostPort(r); err != nil {
-			// No port — append default DNS port
-			Cfg.Resolvers[i] = r + ":53"
+		Cfg.Resolvers[i] = normalized
+	}
+	return nil
+}
+
+func normalizeResolverAddress(raw string) (string, error) {
+	r := strings.TrimSpace(raw)
+	if r == "" {
+		return "", fmt.Errorf("resolver address cannot be empty")
+	}
+	if r == "system" {
+		return r, nil
+	}
+
+	if host, port, err := net.SplitHostPort(r); err == nil {
+		if host == "" || port == "" {
+			return "", fmt.Errorf("invalid resolver address %q", raw)
 		}
+		if err := validatePort(port); err != nil {
+			return "", fmt.Errorf("invalid resolver address %q: %w", raw, err)
+		}
+		return net.JoinHostPort(host, port), nil
+	}
+
+	unbracketed := strings.TrimPrefix(strings.TrimSuffix(r, "]"), "[")
+	if addr, err := netip.ParseAddr(unbracketed); err == nil {
+		return net.JoinHostPort(addr.String(), "53"), nil
+	}
+
+	if strings.Contains(r, ":") {
+		return "", fmt.Errorf("invalid resolver address %q; IPv6 addresses must be bare or bracketed with a port, e.g. [2001:4860:4860::8888]:53", raw)
+	}
+	return net.JoinHostPort(r, "53"), nil
+}
+
+func normalizeResolverList(raw []string) ([]string, error) {
+	out := make([]string, 0, len(raw))
+	for _, r := range raw {
+		normalized, err := normalizeResolverAddress(r)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, normalized)
+	}
+	return out, nil
+}
+
+func validatePort(port string) error {
+	n, err := strconv.Atoi(port)
+	if err != nil || n < 1 || n > 65535 {
+		return fmt.Errorf("port must be 1-65535")
 	}
 	return nil
 }
